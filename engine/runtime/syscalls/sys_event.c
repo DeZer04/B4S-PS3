@@ -1391,6 +1391,7 @@ int64_t sys_event_flag_create(ppu_context* ctx)
 #else
     pthread_mutex_init(&f->lock, NULL);
     pthread_cond_init(&f->cv, NULL);
+    f->waiters = NULL;
 #endif
 
     uint32_t flag_id = (uint32_t)(slot + 1);
@@ -1443,6 +1444,22 @@ static int flag_check(uint64_t pattern, uint64_t bitpat, uint32_t mode)
         return (pattern & bitpat) != 0;
     }
 }
+
+#ifndef _WIN32
+/* B4S: the per-waiter list of a flag (sys_evf_waiter). f->lock held throughout. */
+static void evf_waiter_unlink(sys_event_flag_info* f, sys_evf_waiter* w)
+{
+    for (sys_evf_waiter** p = &f->waiters; *p; p = &(*p)->next)
+        if (*p == w) { *p = w->next; break; }
+    pthread_cond_destroy(&w->cv);
+}
+/* Wake the waiters the current pattern satisfies; all = 1 wakes every one (they re-check and sleep again). */
+static void evf_wake(sys_event_flag_info* f, int all)
+{
+    for (sys_evf_waiter* w = f->waiters; w; w = w->next)
+        if (all || flag_check(f->pattern, w->bitpat, w->mode)) pthread_cond_signal(&w->cv);
+}
+#endif
 
 /* ---------------------------------------------------------------------------
  * sys_event_flag_wait
@@ -1606,9 +1623,18 @@ int64_t sys_event_flag_wait(ppu_context* ctx)
 #else
     pthread_mutex_lock(&f->lock);
 
+    /* B4S: wait on a condvar of our own, linked into the flag, so sys_event_flag_set wakes only the waiters
+     * whose pattern it satisfies. With one shared condvar every set woke every waiter: MT Framework's job
+     * workers each wait on their own bit of one flag, and the wake-ups (all but one going straight back to
+     * sleep) were 8 % of the main PPU thread's samples and 6 % of the VMX worker's in Sengoku Basara 4. */
+    sys_evf_waiter self;
+    self.bitpat = bitpat; self.mode = mode;
+    pthread_cond_init(&self.cv, NULL);
+    self.next = f->waiters; f->waiters = &self;
+
     if (timeout_us == 0) {
         while (!flag_check(f->pattern, bitpat, mode) && f->active) {
-            pthread_cond_wait(&f->cv, &f->lock);
+            pthread_cond_wait(&self.cv, &f->lock);
         }
     } else {
         struct timespec ts;
@@ -1620,8 +1646,9 @@ int64_t sys_event_flag_wait(ppu_context* ctx)
             ts.tv_nsec -= 1000000000L;
         }
         while (!flag_check(f->pattern, bitpat, mode) && f->active) {
-            int rc = pthread_cond_timedwait(&f->cv, &f->lock, &ts);
+            int rc = pthread_cond_timedwait(&self.cv, &f->lock, &ts);
             if (rc == ETIMEDOUT) {
+                evf_waiter_unlink(f, &self);
                 if (result_addr != 0) {
                     uint64_t* out = (uint64_t*)vm_to_host(result_addr);
                     *out = bswap64(f->pattern);
@@ -1631,6 +1658,7 @@ int64_t sys_event_flag_wait(ppu_context* ctx)
             }
         }
     }
+    evf_waiter_unlink(f, &self);
 
     uint64_t result = f->pattern;
 
@@ -1729,7 +1757,7 @@ int64_t sys_event_flag_set(ppu_context* ctx)
 #else
     pthread_mutex_lock(&f->lock);
     f->pattern |= bitpat;
-    pthread_cond_broadcast(&f->cv);
+    evf_wake(f, 0);
     pthread_mutex_unlock(&f->lock);
 #endif
 
@@ -1754,7 +1782,7 @@ void ydkj_wake_all_event_flags(void)
 #else
         pthread_mutex_lock(&f->lock);
         f->pattern |= 0xFFFFFFFFFFFFFFFFull;
-        pthread_cond_broadcast(&f->cv);
+        evf_wake(f, 1);
         pthread_mutex_unlock(&f->lock);
 #endif
     }

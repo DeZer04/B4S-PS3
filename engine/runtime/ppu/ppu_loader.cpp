@@ -2417,6 +2417,40 @@ extern "C" void ydkj_memmove_0036FA74(ppu_context* ctx)
     /* r3 (dst) is preserved as the return value. */
 }
 
+/* B4S: native body for a title's own guest memmove(dst = r3, src = r4, n = r5, returns dst), entered from the
+ * first line of the lifted function by tools/patch_lift_native.py. Sengoku Basara 4's (func_00FBF4A8, 1711 lifted
+ * lines of 8-byte and byte loops, every access range-checked) was the hottest lifted function on its main PPU
+ * thread, 6.6 % of it in battle.
+ * Taken only where the lifted loops' own stores would all have taken the inline path (ppu_recomp.h): both ranges
+ * inside the inline span, no store diagnostic armed, no line of the destination under an SPU reservation, and
+ * neither range touching the gcm put word (special to stores) or ref-poll word (special to loads). Anything else
+ * returns 0 and the lifted body runs as before. PS3_NATIVE_MEMMOVE=0 turns it off (A/B). */
+extern "C" uint32_t ppu_hle_inject_base;
+extern "C" int ppu_native_memmove(ppu_context* ctx)
+{
+    static int s_on = -1;
+    if (__builtin_expect(s_on < 0, 0)) { const char* e = getenv("PS3_NATIVE_MEMMOVE"); s_on = !(e && e[0] == '0'); }
+    if (!s_on || !vm_base || !vm_inline_ok || !vm_inline_st_ok) return 0;
+    if ((g_barrier_sync_watch | g_null_sweep_hi) != 0) return 0;
+    const uint32_t dst = (uint32_t)ctx->gpr[3], src = (uint32_t)ctx->gpr[4];
+    const uint64_t n = ctx->gpr[5];
+    if (n == 0) { ctx->gpr[3] = dst; return 1; }
+    const uint32_t hi = (ppu_vm_size != 0 && ppu_vm_size < 0xE0000000u) ? ppu_vm_size : 0xE0000000u;
+    if (hi <= 0x10000u || n > hi - 0x10000u) return 0;
+    const uint64_t span = hi - 0x10000u;
+    if ((uint64_t)(uint32_t)(dst - 0x10000u) > span - n || (uint64_t)(uint32_t)(src - 0x10000u) > span - n) return 0;
+    const uint32_t put = ppu_hle_inject_base + 0x2000u, poll = ppu_hle_inject_base + 0x2008u;
+    if ((uint64_t)put + 4 > dst && put < (uint64_t)dst + n) return 0;
+    if ((uint64_t)poll + 4 > src && poll < (uint64_t)src + n) return 0;
+    if (const unsigned char* bits = g_spu_coh_bits) {
+        for (uint32_t line = dst >> 7, last = (uint32_t)((dst + n - 1) >> 7); line <= last; line++)
+            if ((bits[line >> 3] >> (line & 7)) & 1u) return 0;
+    }
+    memmove(vm_base + dst, vm_base + src, (size_t)n);
+    ctx->gpr[3] = dst;   /* the lifted body zero-extends r3 and returns it untouched */
+    return 1;
+}
+
 /* Bridge the lifter-emitted function_table[] (declared in ppu_recomp.h) into the
  * address->function hash map. The host boot harness calls this once at startup. */
 extern "C" void ppu_recomp_register(void)

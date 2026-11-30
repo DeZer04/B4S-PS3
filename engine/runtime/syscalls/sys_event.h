@@ -113,6 +113,16 @@ extern sys_event_port_info g_sys_event_ports[SYS_EVENT_PORT_MAX];
 #define SYS_EVENT_FLAG_WAIT_CLEAR      0x10
 #define SYS_EVENT_FLAG_WAIT_CLEAR_ALL  0x20
 
+#ifndef _WIN32
+/* B4S: one blocked sys_event_flag_wait, on the waiter's stack, linked into its flag while it sleeps. */
+typedef struct sys_evf_waiter {
+    struct sys_evf_waiter* next;
+    uint64_t       bitpat;
+    uint32_t       mode;
+    pthread_cond_t cv;
+} sys_evf_waiter;
+#endif
+
 typedef struct sys_event_flag_info {
     int      active;
     uint32_t protocol;
@@ -126,6 +136,8 @@ typedef struct sys_event_flag_info {
 #else
     pthread_mutex_t lock;
     pthread_cond_t  cv;
+    /* B4S: the blocked waiters, each with its own condvar, so a set wakes only those it satisfies. */
+    sys_evf_waiter* waiters;
 #endif
 
 } sys_event_flag_info;
