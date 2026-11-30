@@ -101,8 +101,14 @@ void ps3_host_fiber_resume(ps3_host_runner* r, ps3_host_fiber* f)
     if (__builtin_expect(r->active != NULL, 0)) broke(f->ea, "resume", "nested", 0);
     const pthread_t self = pthread_self();
     if (f->state == PS3_HOST_FIBER_NEW) f->owner = self;
+#if HF_ASAN || HF_TSAN
     else if (__builtin_expect(!pthread_equal(f->owner, self), 0))
         broke(f->ea, "resume", "foreign-thread", 0);
+#else
+    /* B4S: cellFiberPpuContextRun may resume a suspended context on another PPU thread. Only the
+     * sanitizers' fiber bookkeeping needs the pin; without them the stack simply moves threads. */
+    else f->owner = self;
+#endif
     f->runner = r; r->active = f; f->state = PS3_HOST_FIBER_RUNNING;
 #if HF_ASAN
     __sanitizer_start_switch_fiber(&r->asan_fake, f->map + f->guard,

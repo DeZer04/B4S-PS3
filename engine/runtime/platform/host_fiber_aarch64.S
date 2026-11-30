@@ -2,18 +2,30 @@
 // Opt-in: macOS still defaults to ucontext, which has no raw register record.
 // x18 is reserved. FPCR is global, FPSR caller-saved. Only the context record
 // is written, preserving both red zones. SME/MTE stacks are not qualified.
+// B4S: also ELF AArch64 (Android/Linux), whose AAPCS64 callee-saved set is the same. x18 is
+// untouched either way (Android's shadow call stack is off for NDK code).
 #include "host_fiber_ctx.h"
-#if !defined(__APPLE__) || !defined(__aarch64__)
-#error "host_fiber_aarch64.S implements the Apple AArch64 ABI only"
+#if !defined(__aarch64__) || !(defined(__APPLE__) || defined(__ELF__))
+#error "host_fiber_aarch64.S implements the Apple and ELF AArch64 ABIs only"
 #endif
 #if defined(__arm64e__)
 #error "arm64e pointer-authenticated returns are not qualified"
 #endif
+#if defined(__APPLE__)
+#define SYM(name) _##name
+#define HIDDEN(name) .private_extern _##name
+#define FUNC(name)
+#else
+#define SYM(name) name
+#define HIDDEN(name) .hidden name
+#define FUNC(name) .type name, %function
+#endif
 .text
 .p2align 4
-.globl _ps3_host_ctx_switch
-.private_extern _ps3_host_ctx_switch
-_ps3_host_ctx_switch:
+.globl SYM(ps3_host_ctx_switch)
+HIDDEN(ps3_host_ctx_switch)
+FUNC(ps3_host_ctx_switch)
+SYM(ps3_host_ctx_switch):
 .cfi_startproc
     stp x19, x20, [x0, #HOST_CTX_X19]
     stp x21, x22, [x0, #HOST_CTX_X21]
@@ -44,12 +56,13 @@ _ps3_host_ctx_switch:
 
 // New contexts have x19=f and x29 pointing at a zero frame record.
 .p2align 2
-.globl _ps3_host_fiber_trampoline
-.private_extern _ps3_host_fiber_trampoline
-_ps3_host_fiber_trampoline:
+.globl SYM(ps3_host_fiber_trampoline)
+HIDDEN(ps3_host_fiber_trampoline)
+FUNC(ps3_host_fiber_trampoline)
+SYM(ps3_host_fiber_trampoline):
 .cfi_startproc
 .cfi_undefined x30
     mov x0, x19
-    bl _ps3_host_fiber_start
+    bl SYM(ps3_host_fiber_start)
     brk #0xf1be
 .cfi_endproc

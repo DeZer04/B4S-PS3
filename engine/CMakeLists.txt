@@ -31,7 +31,13 @@ if(APPLE AND (CMAKE_OSX_ARCHITECTURES STREQUAL "arm64" OR
    (NOT CMAKE_OSX_ARCHITECTURES AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$")))
     set(_ps3_fiber_arm64 ON)
 endif()
-set(PS3RECOMP_FIBER_BACKEND "ucontext" CACHE STRING
+# B4S: Android arm64 has no ucontext in bionic, so the AArch64 switch (ELF variant) is its default.
+set(_ps3_fiber_default "ucontext")
+if(ANDROID AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$")
+    set(_ps3_fiber_arm64 ON)
+    set(_ps3_fiber_default "aarch64")
+endif()
+set(PS3RECOMP_FIBER_BACKEND "${_ps3_fiber_default}" CACHE STRING
     "cellFiber host context switch: ucontext (default) or aarch64 (Apple arm64)")
 set_property(CACHE PS3RECOMP_FIBER_BACKEND PROPERTY STRINGS ucontext aarch64)
 if(PS3RECOMP_FIBER_BACKEND STREQUAL "aarch64")

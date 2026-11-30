@@ -207,21 +207,32 @@ def build_programs(args, registry_writer):
                     raise ValueError('lifter failed; see ' + name + '/lift.log')
                 diagnostics = json.loads((outdir / 'lift.json').read_text())
                 program['diagnostics'] = diagnostics
-                if diagnostics['unsupported']:
+                # B4S: `.word` is data inside the executable segment (shufb masks, constants,
+                # the SPUNAME note); the lifter already emits spu_unsupported() traps for it,
+                # which only matter if the word is ever executed. Anything else still fails.
+                real = {mn: n for mn, n in diagnostics['unsupported'].items() if mn != '.word'}
+                if real:
                     raise ValueError('unsupported instructions emitted by lifter')
                 starts = {s for s, _ in diagnostics['functions']}
                 if info['entry'] not in starts:
                     raise ValueError('lifter did not generate the ELF entry')
                 if any(not any(a <= s < e <= b for a, b in ranges) for s, e in diagnostics['functions']):
                     raise ValueError('generated function extends beyond executable ranges')
-                if (set(diagnostics['call_targets']) | set(diagnostics['branch_targets'])) - starts:
+                # B4S: targets outside every executable range come from data decoded as branches;
+                # the lifter gives them stubs that fall back to spu_indirect_branch.
+                missing = (set(diagnostics['call_targets']) | set(diagnostics['branch_targets'])) - starts
+                missing = {t for t in missing if any(a <= t < b for a, b in ranges)}
+                if missing:
                     raise ValueError('direct branch/call targets lack generated function entries')
                 for filename in ['spu_recomp.c', 'spu_recomp.h']:
                     if not (outdir / filename).is_file():
                         raise ValueError('lifter output missing ' + filename)
                     debase_includes(str(outdir / filename))
                 expected = f"{prefix}spu_func_{info['entry']:08X}("
-                if '/* TODO spu:' in (outdir / 'spu_recomp.c').read_text():
+                # B4S: `.word` TODOs are the data traps allowed above.
+                todos = [line for line in (outdir / 'spu_recomp.c').read_text().splitlines()
+                         if '/* TODO spu:' in line and '/* TODO spu: .word ' not in line]
+                if todos:
                     raise ValueError('unresolved instruction or branch emitted by lifter')
                 if expected not in (outdir / 'spu_recomp.h').read_text():
                     raise ValueError('generated header is missing entry symbol')
