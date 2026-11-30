@@ -386,8 +386,19 @@ typedef struct {
 
 static NullSoftState s_soft;
 
+/* B4S: PS3_RSX_NULL_NODRAW=1 drops every clear and draw: the headless frame then costs the FIFO walk only.
+ * This rasterizer is a probe aid, and in a 3D scene it took ~90% of a host core on its own (Sengoku Basara 4's
+ * first battle ran at 2 fps headless), which would be measured as the title's CPU cost. */
+static int nullsw_nodraw(void)
+{
+    static int s_on = -1;
+    if (s_on < 0) { const char* e = getenv("PS3_RSX_NULL_NODRAW"); s_on = e && *e == '1'; }
+    return s_on;
+}
+
 static void nullsw_clear(void* ud, u32 flags, u32 color, float depth, u8 stencil)
 {
+    if (nullsw_nodraw()) return;
     (void)ud; (void)stencil;                      /* no stencil buffer here */
     s_soft.clear_argb = color;
     /* CLEAR_SURFACE bits: 0x01 depth, 0x02 stencil, 0xF0 the four colour
@@ -456,6 +467,9 @@ static u32 colour_of(const float c[4])
 static void nullsw_bind_texture(void* ud, u32 unit, const rsx_texture_state* t)
 {
     (void)ud;
+    /* B4S: the decode only feeds the rasterizer, which NODRAW turns off. Left on, it was 47 % of all host samples
+     * in Sengoku Basara 4's first battle (decode_texel alone 37 %), on the RSX thread the game's frames wait for. */
+    if (nullsw_nodraw()) return;
     if (unit != 0 || !t) return;
 
     /* CONTROL0 bit 31 is the unit enable. A disabled unit unbinds. */
@@ -656,6 +670,7 @@ static void draw_prim(u32 prim, u32 first, u32 count)
 static void nullsw_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
 {
     (void)ud;
+    if (nullsw_nodraw()) return;
     draw_prim(primitive, first, count);
 }
 

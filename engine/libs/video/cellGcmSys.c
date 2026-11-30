@@ -389,6 +389,8 @@ static CellGcmReportData s_report_data[CELL_GCM_MAX_REPORT_COUNT];
  * guest memory at gcm_io2ea(offset), where the title reads it itself.
  * Killzone 3 sets 0xFEED0001 and keeps its reports in its own frame data. */
 static u32 s_report_dma = 0xFEED0000u;
+/* B4S: IO offset of the main-memory report area (CELL_GCM_LOCATION_MAIN reports). */
+#define GCM_REPORT_MAIN_IO 0x0E000000u
 
 /* GET_REPORT timestamp in nanoseconds, strictly rising (gcm_report_clock.h).
  * PS3RECOMP_GCM_REPORT_BUSY_SCALE=<0..1>: the share of the walker's drain
@@ -2045,6 +2047,9 @@ static void gcm_ref_publish_one(void)
 {
     u32 h = s_ref_qhead;
     if (h == s_ref_qtail) return;
+    /* B4S: a title that sees `ref` reuses the memory the commands before the fence read; on arm64 the
+     * walker's earlier loads and stores must be done before the new `ref` is visible. */
+    atomic_thread_fence(memory_order_release);
     vm_write32(GCM_CONTROL_GUEST_ADDR + 8, s_ref_q[h % GCM_REF_QLEN]);
     /* stderr, deliberately: [DRAIN] uses printf and stdout is block-buffered
      * when redirected, so its interleaving with an stderr probe is not a
@@ -2336,6 +2341,16 @@ static int gcm_get_eq_put(void)
     return eq;
 }
 
+/* B4S: publish `get`. A title that sees `get` move overwrites the ring behind it, so every command
+ * word the walker read up to there must have been read first, and every label or report it wrote
+ * must be visible first: a release (on x86 only a compiler barrier, on arm64 a dmb). Without it an
+ * arm64 title could recycle words the walker was still reading. */
+static inline void gcm_publish_get(u32 io)
+{
+    atomic_thread_fence(memory_order_release);
+    vm_write32(GCM_CONTROL_GUEST_ADDR + 4, io);
+}
+
 /* Any per-word FIFO switch set, or a mirrored draw engine on. Read once per
  * drain: the walker hands every data word through these checks, a million a
  * second in God of War HD gameplay, and it used to test each switch on its
@@ -2360,7 +2375,7 @@ static void gcm_3d_method(rsx_state* st, u32 m, u32 v, int legacy_state_live, u3
      * inside rsx_process_method, so publish `get` past the command first, as
      * for NV406E RELEASE. */
     if ((m == 0x1D70u || m == 0x1D74u) && !gcm_get_eq_put())
-        vm_write32(GCM_CONTROL_GUEST_ADDR + 4, end_off);
+        gcm_publish_get(end_off);
     /* #466: rsx_state feeds only the legacy vtable backend. With the draw
      * engine up and no vtable registered, the state it builds is never read,
      * so only the methods with effects outside it are worth handing over.
@@ -2386,7 +2401,10 @@ static void gcm_3d_method(rsx_state* st, u32 m, u32 v, int legacy_state_live, u3
         { static int rn = 0; if (PS3_LOG_FIRST(rn, 6)) printf("[GET_REPORT] type=%u off=0x%X dma=0x%08X%c", v >> 24, off, s_report_dma, 10); }
         if (main_mem) {
             /* CellGcmReportData, big-endian: u64 timer, u32 value, u32 padding. */
-            const u32 rea = gcm_io2ea(off);
+            /* B4S: the REPORT_LOCATION_MAIN object starts at IO 0x0E000000 (titles map their main report
+             * area there); only 0xFEED0001 takes the offset as a plain IO offset. Sengoku Basara 4's reports
+             * landed in its command buffer at IO 0x30 and the walker read them as commands. */
+            const u32 rea = gcm_io2ea((s_report_dma == 0xBAD68000u ? GCM_REPORT_MAIN_IO : 0u) + off);
             if (rea) {
                 vm_write32(rea, (u32)(ts >> 32));
                 vm_write32(rea + 4u, (u32)ts);
@@ -2786,19 +2804,25 @@ static void gcm_rsx_process_fifo_unlocked(void)
                   break;
               }
               if (tgt < s_fifo_getoff) s_fifo_back_jumps++;
+              /* B4S: the branch word may be a park just patched by another thread (an SPU job filling
+               * its reserved block, the title linking a segment), which wrote the commands at the
+               * target first. On arm64 the loads there could otherwise be satisfied before this one
+               * and return the words from before the patch. */
+              atomic_thread_fence(memory_order_acquire);
               s_fifo_getoff = tgt;
               /* get is the RSX's fetch pointer: a title polling it sees the
                * GPU leave a segment as soon as the JUMP out of it is taken.
                * The end of the pass, where get is otherwise published, can
                * come tens of milliseconds later. GCM_GET_EQ_PUT keeps its
                * own value. */
-              if (!gcm_get_eq_put()) vm_write32(GCM_CONTROL_GUEST_ADDR + 4, tgt); }
+              if (!gcm_get_eq_put()) gcm_publish_get(tgt); }
             continue;
         }
         if ((w & 3) == 2) {                    /* CALL: offset | 2 */
             { u32 tgt = w & 0x1FFFFFFCu;
               if (!gcm_io2ea(tgt)) { gcm_fifo_bad_branch("CALL", tgt, w); gcm_fifo_resync_why("unmapped-CALL", &s_fifo_getoff, put); break; }
               s_fifo_calloff = s_fifo_getoff + 4;
+              atomic_thread_fence(memory_order_acquire);   /* B4S: as for JUMP */
               s_fifo_getoff  = tgt; }
             continue;
         }
@@ -2874,7 +2898,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
                          * before the RELEASE never does. GCM_GET_EQ_PUT keeps
                          * publishing put at the end of the pass instead. */
                         if (!gcm_get_eq_put())
-                            vm_write32(GCM_CONTROL_GUEST_ADDR + 4, s_fifo_getoff + 4 + count * 4);
+                            gcm_publish_get(s_fifo_getoff + 4 + count * 4);
                         atomic_thread_fence(memory_order_release);
                         vm_write32(la, v);
                         { static int rn = 0; if (s_sema_offset != 0x400u && PS3_LOG_FIRST(rn, 40))   /* TEMP */
@@ -2911,6 +2935,9 @@ static void gcm_rsx_process_fifo_unlocked(void)
         }
                 }
                 if (sem_blocked) { s_sema_blocked_pass = 1; break; }
+                /* B4S: a satisfied ACQUIRE orders what follows it after the producer's writes before
+                 * its RELEASE (the label store); on arm64 that takes an acquire here. */
+                atomic_thread_fence(memory_order_acquire);
                 s_fifo_getoff += 4 + count * 4;
                 continue;
             }
@@ -3255,6 +3282,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
                 u32 jmp_at = (cur <= end) ? cur : end;   /* `end` is the JUMP's own slot */
                 vm_write32(jmp_at, 0x20000000u | io_begin);   /* JUMP -> begin */
                 vm_write32(ctx + 0x8, begin);                 /* current = begin */
+                atomic_thread_fence(memory_order_release);    /* B4S: JUMP and current before put */
                 vm_write32(GCM_CONTROL_GUEST_ADDR + 0, io_begin);  /* put */
                 s_fifo_getoff = io_begin;                          /* get */
                 put = io_begin;
@@ -3282,7 +3310,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
      * to answer one question for a title that reports its ring full while the
      * walker says it is drained: is the title reading `get`, or something else?
      * If the overflow survives this, `get` is not what it consults. */
-    vm_write32(GCM_CONTROL_GUEST_ADDR + 4, gcm_get_eq_put() ? put : s_fifo_getoff);
+    gcm_publish_get(gcm_get_eq_put() ? put : s_fifo_getoff);
 
     AcquireSRWLockExclusive(&s_ref_pub_lock);                           /* ref */
     gcm_ref_publish_one();
@@ -4804,7 +4832,12 @@ void cellGcmSortRemapEaIoAddress(void)
 /* Report data with location parameter */
 CellGcmReportData* cellGcmGetReportDataAddressLocation(u32 index, u32 location)
 {
-    (void)location;  /* We only have one report area */
+    /* B4S: a MAIN report lives in guest memory, in the area mapped at GCM_REPORT_MAIN_IO, where GET_REPORT writes it. */
+    if (location == CELL_GCM_LOCATION_MAIN) {
+        extern u8* vm_base;
+        const u32 ea = gcm_io2ea(GCM_REPORT_MAIN_IO + index * 16u);
+        if (ea && vm_base) return (CellGcmReportData*)(vm_base + ea);
+    }
 
     if (index >= CELL_GCM_MAX_REPORT_COUNT) {
         printf("[cellGcmSys] WARNING: GetReportDataAddressLocation index %u out of range\n", index);

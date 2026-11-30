@@ -548,6 +548,10 @@ int rsx_process_method(rsx_state* state, u32 method, u32 data)
         u32 val = method == 0x1D74 ? data
                 : (data & 0xff00ff00u) | ((data >> 16) & 0xffu) | ((data & 0xffu) << 16);
         if (ea) {
+            /* B4S: a release label hands the ring segment back to its producer (an SPU job),
+             * which then overwrites it: on arm64 the walker's reads of that segment and its
+             * earlier stores must complete before the label is visible. */
+            __atomic_thread_fence(__ATOMIC_RELEASE);
             vm_write32(ea, val);
             if (g_rsx_main_release_hook && rsx_release_line_wake())
                 g_rsx_main_release_hook(ea & ~127u);
@@ -564,6 +568,7 @@ int rsx_process_method(rsx_state* state, u32 method, u32 data)
          * 0x00010000 != 1 and spun forever (gcm/cube sample hang after init).
          * Apply the same swap the hardware does so the pre-swap cancels out. */
         u32 val = (data & 0xff00ff00u) | ((data >> 16) & 0xffu) | ((data & 0xffu) << 16);
+        __atomic_thread_fence(__ATOMIC_RELEASE);   /* B4S: as above -- the CPU polls this label */
         vm_write32(VM_HLE_INJECT_BASE + (s_sem_off & 0x00FFFFFFu), val);
         { static u32 seen[64]; static int ns = 0; int k = 0;   /* TEMP: distinct release offsets */
           for (; k < ns; k++) if (seen[k] == s_sem_off) break;
@@ -574,6 +579,7 @@ int rsx_process_method(rsx_state* state, u32 method, u32 data)
       }
       if (method == 0x1D74) {
         extern void vm_write32(uint32_t a, uint32_t v);
+        __atomic_thread_fence(__ATOMIC_RELEASE);   /* B4S: as above */
         vm_write32(VM_HLE_INJECT_BASE + (s_sem_off & 0x00FFFFFFu), data);
         return 0;
       } }
