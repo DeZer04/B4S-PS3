@@ -1785,6 +1785,13 @@ static int64_t sys_spu_thread_connect_event_handler(ppu_context* ctx)
     uint32_t et  = (uint32_t)ctx->gpr[5];
     spu_thread_t* t = spu_find_thread(tid);
     uint32_t spup = (uint32_t)ctx->gpr[6];
+    /* B4S: an id from cellSpursGetSpuThreadId names a SPURS SPU; its binding goes to the SPURS port table. */
+    extern int b4s_spurs_connect_thread_event(uint32_t tid, uint32_t queue, uint32_t spup);
+    if (!t && b4s_spurs_connect_thread_event(tid, eq, spup)) {
+        fprintf(stderr, "[SPU] thread_connect_event tid=0x%X queue=0x%X et=0x%X spup=0x%X (SPURS port)\n", tid, eq, et, spup);
+        ctx->gpr[3] = 0;
+        return 0;
+    }
     if (t) {
         /* First binding stays the default for anything we cannot port-route. */
         if (!t->connected_queue) { t->connected_queue = eq; t->connect_spup = spup; }

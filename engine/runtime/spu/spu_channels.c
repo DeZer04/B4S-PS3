@@ -388,9 +388,14 @@ typedef struct spu_mfc_slot {
     spu_context* ctx;
     mfc_engine mfc;
     struct spu_mfc_slot* next;
+    /* B4S: lifetime count, bumped when the slot is released and again when it is handed to a context (under the
+     * writer lock). Slots are recycled through s_mfc_free and never freed, so mfc_for's per-thread cache can
+     * check a remembered slot against it without the global generation (see t_mfc_last). */
+    uint64_t seq;
 } spu_mfc_slot;
 
 static spu_mfc_slot* s_mfc_slots;
+static spu_mfc_slot* s_mfc_free;   /* B4S: released slots, reused before a new one is allocated */
 static SRWLOCK s_mfc_claim_lock = SRWLOCK_INIT;
 
 /* SPU_PCSAMPLE=<secs>: every <secs>, print image and pc of every context
@@ -459,7 +464,35 @@ static void spu_mfc_cache_invalidate(void)
         atomic_store_explicit(&s_mfc_cache_generation, generation + 1, memory_order_release);
 }
 
-static mfc_engine* mfc_for(spu_context* ctx)
+/* B4S: the slot of the context this host thread used last. The registry's shared lock was taken on every MFC
+ * channel access, and in Sengoku Basara 4's battle its rdlock/unlock pair was 47 % of all host samples: every SPU
+ * thread bounced the same lock word. A context runs on one thread at a time, so a per-thread entry needs no lock
+ * and cannot be torn.
+ * It was keyed by the global generation, which every release bumps -- and SPURS tasks end (and release) dozens
+ * of times a frame, so every thread kept missing and walking the slot list (slot->next loads were most of
+ * mfc_for's samples). It is now checked against the slot's own lifetime count: a slot is never freed, a release
+ * bumps its count before anyone can reuse it, so a remembered slot whose count still matches is still this
+ * context's. A context reborn at the same address meets a changed count and misses. */
+static SPU_THREAD_LOCAL struct { spu_context* ctx; spu_mfc_slot* slot; uint64_t seq; } t_mfc_last;
+
+#if defined(_MSC_VER)
+static __declspec(noinline) mfc_engine* mfc_for_slow(spu_context* ctx);
+#else
+static __attribute__((noinline)) mfc_engine* mfc_for_slow(spu_context* ctx);
+#endif
+
+/* The cached hit inline, the registry walk out of line: the walk's locks and calls made every hit save six
+ * registers. */
+static inline mfc_engine* mfc_for(spu_context* ctx)
+{
+    spu_mfc_slot* const slot = t_mfc_last.slot;
+    if (t_mfc_last.ctx == ctx && slot &&
+        __atomic_load_n(&slot->seq, __ATOMIC_ACQUIRE) == t_mfc_last.seq && slot->ctx == ctx)
+        return &slot->mfc;
+    return mfc_for_slow(ctx);
+}
+
+static mfc_engine* mfc_for_slow(spu_context* ctx)
 {
     int cache_enabled = spu_mfc_cache_enabled();
     if (cache_enabled) {
@@ -480,6 +513,9 @@ static mfc_engine* mfc_for(spu_context* ctx)
     for (spu_mfc_slot* slot = s_mfc_slots; slot; slot = slot->next) {
         if (slot->ctx == ctx) {
             if (cache_enabled) spu_mfc_cache_remember(ctx, &slot->mfc);
+            /* Under the shared lock no release can run, so this count belongs to the slot just found. */
+            t_mfc_last.ctx = ctx; t_mfc_last.slot = slot;
+            t_mfc_last.seq = __atomic_load_n(&slot->seq, __ATOMIC_RELAXED);
             ReleaseSRWLockShared(&s_mfc_claim_lock);
             return &slot->mfc;
         }
@@ -492,23 +528,43 @@ static mfc_engine* mfc_for(spu_context* ctx)
     for (spu_mfc_slot* slot = s_mfc_slots; slot; slot = slot->next) {
         if (slot->ctx == ctx) {
             if (cache_enabled) spu_mfc_cache_remember(ctx, &slot->mfc);
+            t_mfc_last.ctx = ctx; t_mfc_last.slot = slot;
+            t_mfc_last.seq = __atomic_load_n(&slot->seq, __ATOMIC_RELAXED);
             ReleaseSRWLockExclusive(&s_mfc_claim_lock);
             return &slot->mfc;
         }
     }
-    spu_mfc_slot* slot = (spu_mfc_slot*)malloc(sizeof(*slot));
-    if (!slot) {
-        fprintf(stderr, "[SPU] cannot allocate private MFC engine for context %p\n", (void*)ctx);
-        fflush(stderr);
-        abort(); /* Shared fallback state would silently corrupt DMA completion. */
+    spu_mfc_slot* slot = s_mfc_free;
+    if (slot) {
+        s_mfc_free = slot->next;
+    } else {
+        slot = (spu_mfc_slot*)malloc(sizeof(*slot));
+        if (!slot) {
+            fprintf(stderr, "[SPU] cannot allocate private MFC engine for context %p\n", (void*)ctx);
+            fflush(stderr);
+            abort(); /* Shared fallback state would silently corrupt DMA completion. */
+        }
+        slot->seq = 0;
     }
     slot->ctx = ctx;
     mfc_engine_init(&slot->mfc);
+    __atomic_store_n(&slot->seq, slot->seq + 1, __ATOMIC_RELEASE);   /* a new lifetime */
     slot->next = s_mfc_slots;
     s_mfc_slots = slot;
     if (cache_enabled) spu_mfc_cache_remember(ctx, &slot->mfc);
+    t_mfc_last.ctx = ctx; t_mfc_last.slot = slot; t_mfc_last.seq = slot->seq;
     ReleaseSRWLockExclusive(&s_mfc_claim_lock);
     return &slot->mfc;
+}
+
+/* B4S: end a slot's lifetime and keep it for reuse (writer lock held). Its count changes before it can be handed
+ * out again, so every per-thread cache entry for it misses from here on. */
+static void spu_mfc_slot_retire(spu_mfc_slot* slot)
+{
+    slot->ctx = NULL;
+    __atomic_store_n(&slot->seq, slot->seq + 1, __ATOMIC_RELEASE);
+    slot->next = s_mfc_free;
+    s_mfc_free = slot;
 }
 
 void spu_mfc_release(spu_context* ctx)
@@ -520,7 +576,7 @@ void spu_mfc_release(spu_context* ctx)
         spu_mfc_slot* slot = *link;
         *link = slot->next;
         spu_mfc_cache_invalidate();
-        free(slot);
+        spu_mfc_slot_retire(slot);
         break;
     }
     ReleaseSRWLockExclusive(&s_mfc_claim_lock);
@@ -537,7 +593,7 @@ void spu_mfc_forget_range(uintptr_t lo, uintptr_t hi)
         if (owner >= lo && owner < hi) {
             *link = slot->next;
             spu_mfc_cache_invalidate();
-            free(slot);
+            spu_mfc_slot_retire(slot);
         } else {
             link = &slot->next;
         }
@@ -987,34 +1043,90 @@ static int channel_is_mfc(uint32_t ch)
 /* ===========================================================================
  * Channel write
  * ===========================================================================*/
+/* B4S: spu_wrch is split into this small entry and spu_wrch_slow. The atomic line ops inlined into the old single
+ * function gave every call a 1.1 KB frame and six saved registers -- including the five or six plain parameter
+ * writes of each DMA, which only store a word. In Sengoku Basara 4's battle that prologue/epilogue was most of
+ * spu_wrch's 4 % of process CPU. The parameter channels now return from a frame-less leaf. */
+#if defined(_MSC_VER)
+#  define SPU_NOINLINE __declspec(noinline)
+#else
+#  define SPU_NOINLINE __attribute__((noinline))
+#endif
+
+/* B4S: spu_dma_diag (spu_dma.h). Every variable that arms a diagnostic behind the gate in mfc_do_transfer and
+ * mfc_submit; add one here when adding a diagnostic there, or it will never fire. */
+int g_spu_dma_diag = -1;
+int spu_dma_diag_init(void)
+{
+    static const char* const vars[] = {
+        /* mfc_do_transfer */
+        "PS3RECOMP_SPU_PUT_WATCH", "SPU_DMA_WATCH", "SPU_DMA_RANGE", "SPU_DMACHK", "SPU_GETHIST",
+        "SPU_PUTHIST", "SPU_MFC_TRACE", "SPU_STACKEA_WATCH", "SPU_DMATRACE_ALL", "YDKJ_DMA_IMG",
+        "SPU_DUMP_GET", "SPU_DSP_IMAGE_EA", "LBP_SKIP_NULL_DMA", "SPU_OVL_DIAG", "SPU_SMC_WATCH",
+        "SPU_SMC_LO", "SPU_SMC_HI", "SPU_LS_WATCH",
+        /* mfc_submit */
+        "SPU_CMDHIST", "SPU_WATCHEA", "SPU_WATCHEA_EVERY", "SPU_WATCHLSA", "SPU_ROWCOV", "SPU_VRAMPC",
+        "SPU_H2LSRC", "SPU_PUTEA", "SPU_DMATRACE", "SPU_DMATRACE_RAW",
+    };
+    int on = 0;
+    for (size_t i = 0; i < sizeof vars / sizeof vars[0]; i++)
+        if (getenv(vars[i])) { on = 1; break; }
+    __atomic_store_n(&g_spu_dma_diag, on, __ATOMIC_RELAXED);
+    return on;
+}
+
+/* SPU_CHHIST=1: which channels a job actually touches, and how often. A
+ * worker that never issues an MFC command is either not being handed its
+ * work descriptor or is waiting on a channel we never satisfy; the channel
+ * mix distinguishes those. -1 until read, 0 off, else the report interval. */
+static int s_spu_chhist = -1;
+static SPU_NOINLINE void spu_chhist_write(uint32_t channel)
+{
+    if (s_spu_chhist < 0) { const char* e = getenv("SPU_CHHIST"); s_spu_chhist = e ? (atoi(e) > 0 ? atoi(e) : 2000) : 0; }
+    if (!s_spu_chhist) return;
+    static unsigned long long w[128]; static unsigned long long n;
+    w[channel & 127]++;
+    if ((++n % (unsigned long long)s_spu_chhist) == 0) { fprintf(stderr, "[chw] %llu writes:%c", n, 10);
+        for (int i = 0; i < 128; i++) if (w[i])
+            fprintf(stderr, "   wrch ch%-3d %llu%c", i, w[i], 10); }
+}
+
+static SPU_NOINLINE void spu_wrch_slow(spu_context* ctx, uint32_t channel, uint32_t v);
+
+/* The MFC parameter channels only latch a value in the context (see
+ * mfc_channel_write); the command write is what reaches the engine. Store
+ * them here and skip mfc_for for five or six of the eight or nine writes
+ * of every DMA. Returns 0 for every other channel. */
+static inline int spu_wrch_param(spu_context* ctx, uint32_t channel, uint32_t v)
+{
+    switch (channel) {
+    case MFC_LSA:       ctx->mfc_lsa = v;         return 1;
+    case MFC_EAH:       ctx->mfc_eah = v;         return 1;
+    case MFC_EAL:       ctx->mfc_eal = v;         return 1;
+    case MFC_Size:      ctx->mfc_size = v;        return 1;
+    case MFC_TagID:     ctx->mfc_tag = v & 0x1F;  return 1;
+    case MFC_WrTagMask: ctx->mfc_tag_mask = v;    return 1;
+    default:            return 0;
+    }
+}
+
+/* SPU_CHHIST armed (or not read yet): count, then the same write. Kept out of spu_wrch so its only calls are
+ * tail calls and it saves no registers. */
+static SPU_NOINLINE void spu_wrch_counted(spu_context* ctx, uint32_t channel, uint32_t v)
+{
+    spu_chhist_write(channel);
+    if (!spu_wrch_param(ctx, channel, v)) spu_wrch_slow(ctx, channel, v);
+}
+
 void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
 {
-    /* SPU_CHHIST=1: which channels a job actually touches, and how often. A
-     * worker that never issues an MFC command is either not being handed its
-     * work descriptor or is waiting on a channel we never satisfy; the channel
-     * mix distinguishes those. */
-    { static int s_c = -1; if (s_c < 0) { const char* e = getenv("SPU_CHHIST"); s_c = e ? (atoi(e) > 0 ? atoi(e) : 2000) : 0; }
-      if (s_c) { static unsigned long long w[128]; static unsigned long long n;
-          w[channel & 127]++;
-          if ((++n % (unsigned long long)s_c) == 0) { fprintf(stderr, "[chw] %llu writes:%c", n, 10);
-              for (int i = 0; i < 128; i++) if (w[i])
-                  fprintf(stderr, "   wrch ch%-3d %llu%c", i, w[i], 10); } } }
-    uint32_t v = value._u32[0];  /* channel writes use the preferred slot */
+    const uint32_t v = value._u32[0];  /* channel writes use the preferred slot */
+    if (s_spu_chhist) { spu_wrch_counted(ctx, channel, v); return; }
+    if (!spu_wrch_param(ctx, channel, v)) spu_wrch_slow(ctx, channel, v);
+}
 
-    /* The MFC parameter channels only latch a value in the context (see
-     * mfc_channel_write); the command write is what reaches the engine. Store
-     * them here and skip mfc_for for five or six of the eight or nine writes
-     * of every DMA. */
-    switch (channel) {
-    case MFC_LSA:       ctx->mfc_lsa = v;         return;
-    case MFC_EAH:       ctx->mfc_eah = v;         return;
-    case MFC_EAL:       ctx->mfc_eal = v;         return;
-    case MFC_Size:      ctx->mfc_size = v;        return;
-    case MFC_TagID:     ctx->mfc_tag = v & 0x1F;  return;
-    case MFC_WrTagMask: ctx->mfc_tag_mask = v;    return;
-    default: break;
-    }
-
+static SPU_NOINLINE void spu_wrch_slow(spu_context* ctx, uint32_t channel, uint32_t v)
+{
     if (channel_is_mfc(channel)) {
         /* Atomic line ops (GETLLAR/PUTLLC/...) need real reservation semantics,
          * not the plain GET/PUT the DMA engine would do. */
@@ -1046,7 +1158,9 @@ void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
          * polling the MMIO window, whereas SPURS-thread mailboxes are drained
          * by paths that do not wake a stalled writer. A raw SPU's local store
          * is the guest window, not its own buffer. */
-        if (ctx->ls != ctx->ls_store)
+        /* B4S: a raw SPU is told by its local store lying in guest memory, not by ls != ls_store: SPURS
+         * tasks and jobs now run on their own store too (spu_context_init_ls) and are not raw. */
+        if ((uintptr_t)ctx->ls - (uintptr_t)vm_base < ((uint64_t)1 << 32))
             while (ctx->ch_out_mbox.count >= SPU_MBOX_DEPTH && ctx->status != SPU_STATUS_STOPPED) {
                 spu_honour_stop_request(ctx);
                 Sleep(0);
@@ -1258,13 +1372,32 @@ static void spu_ch_wait(spu_context* ctx, uint32_t channel, const char* op)
 /* ===========================================================================
  * Channel read (returns value in the preferred word slot)
  * ===========================================================================*/
+/* SPU_POLLTRACE: -1 until read, else 0/1 (see spu_rdch_slow). */
+static int s_spu_polltrace = -1;
+static SPU_NOINLINE u128 spu_rdch_slow(spu_context* ctx, uint32_t channel);
+
+/* B4S: the status reads that follow every DMA wait and every atomic (tag status, atomic status, tag mask) only
+ * return a context field: MFC_RdTagStat and friends never block and need no engine. They return here, without
+ * the frame and the waits of spu_rdch_slow, unless a stop is pending or a channel diagnostic is armed. */
 u128 spu_rdch(spu_context* ctx, uint32_t channel)
 {
+    if ((channel == MFC_RdTagStat || channel == MFC_RdAtomicStat || channel == MFC_RdTagMask) &&
+        !ctx->stop_request && !s_spu_chhist && !s_spu_polltrace) {
+        const uint32_t v = channel == MFC_RdTagStat    ? ctx->mfc_tag_status
+                         : channel == MFC_RdAtomicStat ? ctx->atomic_stat
+                         :                               ctx->mfc_tag_mask;
+        return spu_make_preferred_u32(v);
+    }
+    return spu_rdch_slow(ctx, channel);
+}
+
+static SPU_NOINLINE u128 spu_rdch_slow(spu_context* ctx, uint32_t channel)
+{
     spu_honour_stop_request(ctx);
-    { static int s_c = -1; if (s_c < 0) { const char* e = getenv("SPU_CHHIST"); s_c = e ? (atoi(e) > 0 ? atoi(e) : 2000) : 0; }
-      if (s_c) { static unsigned long long r[128]; static unsigned long long n;
+    { if (s_spu_chhist < 0) { const char* e = getenv("SPU_CHHIST"); s_spu_chhist = e ? (atoi(e) > 0 ? atoi(e) : 2000) : 0; }
+      if (s_spu_chhist) { static unsigned long long r[128]; static unsigned long long n;
           r[channel & 127]++;
-          if ((++n % (unsigned long long)s_c) == 0) { fprintf(stderr, "[chr] %llu reads:%c", n, 10);
+          if ((++n % (unsigned long long)s_spu_chhist) == 0) { fprintf(stderr, "[chr] %llu reads:%c", n, 10);
               for (int i = 0; i < 128; i++) if (r[i])
                   fprintf(stderr, "   rdch ch%-3d %llu%c", i, r[i], 10); } } }
     /* Block (never fabricate) on an empty producer-fed read channel (opt-in
@@ -1279,8 +1412,8 @@ u128 spu_rdch(spu_context* ctx, uint32_t channel)
 
     uint32_t v = 0;
 
-    { static int s_t = -1; if (s_t < 0) s_t = getenv("SPU_POLLTRACE") ? 1 : 0;
-      if (s_t) { static uint64_t s_c[10] = {0}; static uint64_t s_tot = 0;
+    { if (s_spu_polltrace < 0) s_spu_polltrace = getenv("SPU_POLLTRACE") ? 1 : 0;
+      if (s_spu_polltrace) { static uint64_t s_c[10] = {0}; static uint64_t s_tot = 0;
         int b = (channel==SPU_RdInMbox)?0:(channel==SPU_RdSigNotify1)?1:(channel==SPU_RdSigNotify2)?2:
                 (channel==SPU_RdDec)?3:(channel==SPU_RdEventStat)?4:(channel==SPU_RdEventMask)?5:
                 (channel==MFC_RdTagStat)?6:(channel==MFC_RdAtomicStat)?7:(channel==SPU_RdMachStat)?8:9;

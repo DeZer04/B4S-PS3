@@ -88,6 +88,11 @@ struct Fiber {
     int     signal_pending;      /* a SendSignal arrived before the WaitSignal */
     u32     join_ea;             /* F_WAIT_JOIN: the fiber waited for */
     s32     status;
+    /* B4S: cellFiberPpuContext* contexts reuse this record, run by a per-thread runner. */
+    int     ctx_req;             /* why the context handed control back: CTX_REQ_* */
+    u32     ctx_target;          /* CTX_REQ_SWITCH: the context to run next */
+    s32     ctx_cause;           /* CTX_REQ_RETURN: cellFiberPpuContextReturnToThread's cause */
+    u32     ctx_from;            /* the context (0: the thread) that last handed control to this one */
 #ifdef _WIN32
     void*   host_fiber;
 #elif PS3RECOMP_FIBER_HOST_AARCH64
@@ -584,4 +589,208 @@ s32 cellFiberPpuJoinFiber(CellFiberPpu* fiber, s32* status)
     else if (status) vm_write32((u32)(uintptr_t)status, (u32)f->status);
     UNLOCK();
     return rc;
+}
+
+/* ---------------------------------------------------------------------------
+ * B4S: contexts (cellFiberPpuContext*), the SDK's scheduler-less layer.
+ *
+ * A context is a Fiber record with no scheduler of its own. cellFiberPpuContextRun runs one on the calling PPU thread
+ * through a per-thread runner; a context hands control back to that runner to switch to another context (the runner
+ * resumes the target) or to return to the thread. So every switch goes context -> runner -> context, on the thread
+ * that called Run, whichever thread ran the context before. Contexts live in their own list, never in s_fibers.
+ * -----------------------------------------------------------------------*/
+
+enum { CTX_REQ_NONE, CTX_REQ_SWITCH, CTX_REQ_RETURN };
+
+static Fiber* s_ctxs;
+
+/* The runner of contexts on this host thread; zero until its first Run. */
+static PPU_THREAD_LOCAL Sched t_ctx_runner;
+
+/* Lock held. */
+static Fiber* find_ctx(u32 ea)
+{
+    for (Fiber* f = s_ctxs; f; f = f->next)
+        if (f->ea == ea) return f;
+    return NULL;
+}
+
+/* Frees a context that is not running; a suspended one's host frames are abandoned. */
+static void ctx_destroy(Fiber* f)
+{
+#if PS3RECOMP_FIBER_HOST_AARCH64
+    if (f->host.state == PS3_HOST_FIBER_SUSPENDED) f->host.state = PS3_HOST_FIBER_EXITED;
+#endif
+    host_destroy(f);
+    free(f);
+}
+
+s32 _cellFiberPpuContextAttributeInitialize(CellFiberPpuContextAttribute* attr, u32 sdkVersion)
+{
+    (void)sdkVersion;
+    /* Only the name and debugger flags live there, and nothing reads them back: leave the guest's bytes alone. */
+    return attr ? CELL_OK : (s32)CELL_FIBER_ERROR_NULL_POINTER;
+}
+
+s32 cellFiberPpuContextInitialize(CellFiberPpuContext* context, u32 entry, u64 arg, void* eaStack, u32 sizeStack,
+                                  const CellFiberPpuContextAttribute* attr)
+{
+    (void)attr;
+    const u32 ea       = (u32)(uintptr_t)context;
+    const u32 stack_ea = (u32)(uintptr_t)eaStack;
+    if (!ea || !entry || !stack_ea) return (s32)CELL_FIBER_ERROR_NULL_POINTER;
+    if (ea % CELL_FIBER_PPU_CONTEXT_ALIGN) return (s32)CELL_FIBER_ERROR_ALIGN;
+    if (sizeStack < FIBER_MIN_STACK) return (s32)CELL_FIBER_ERROR_INVAL;
+
+    Fiber* f = (Fiber*)calloc(1, sizeof *f);
+    if (!f) return (s32)CELL_FIBER_ERROR_NOMEM;
+    f->ea         = ea;
+    f->opd        = entry;
+    f->arg        = arg;
+    f->stack_ea   = stack_ea;
+    f->stack_size = sizeStack;
+    f->state      = F_READY;
+    const ppu_context* parent = g_active_ctx;
+    f->ctx.gpr[13]   = parent ? parent->gpr[13] : 0;
+    f->ctx.thread_id = parent ? parent->thread_id : FIBER_FALLBACK_THREAD_ID;
+    if (!host_create(f)) {
+        free(f);
+        return (s32)CELL_FIBER_ERROR_NOMEM;
+    }
+
+    LOCK();
+    s32 rc = CELL_OK;
+    if (find_ctx(ea)) {
+        rc = (s32)CELL_FIBER_ERROR_STAT;
+    } else {
+        f->next = s_ctxs;
+        s_ctxs  = f;
+    }
+    UNLOCK();
+    if (rc != CELL_OK) ctx_destroy(f);
+    return rc;
+}
+
+s32 cellFiberPpuContextFinalize(CellFiberPpuContext* context)
+{
+    const u32 ea = (u32)(uintptr_t)context;
+    if (!ea) return (s32)CELL_FIBER_ERROR_NULL_POINTER;
+
+    LOCK();
+    Fiber* f = find_ctx(ea);
+    s32 rc = CELL_OK;
+    if (!f) {
+        rc = (s32)CELL_FIBER_ERROR_INVAL;
+    } else if (f->state == F_RUNNING) {
+        rc = (s32)CELL_FIBER_ERROR_STAT;
+    } else {
+        for (Fiber** pf = &s_ctxs; *pf; pf = &(*pf)->next) {
+            if (*pf == f) { *pf = f->next; break; }
+        }
+    }
+    UNLOCK();
+    if (rc == CELL_OK) ctx_destroy(f);
+    return rc;
+}
+
+/* Runs `context` on the calling thread until a context returns to the thread (or the running one's entry ends).
+ * `*cause` gets the ReturnToThread cause (0 when an entry ended), `*fiberFrom` the context that came back. */
+s32 cellFiberPpuContextRun(CellFiberPpuContext* context, s32* cause, CellFiberPpuContext** fiberFrom,
+                           const CellFiberPpuContextExecutionOption* option)
+{
+    (void)option;
+    u32 ea = (u32)(uintptr_t)context;
+    if (!ea) return (s32)CELL_FIBER_ERROR_NULL_POINTER;
+    if (t_cur) return (s32)CELL_FIBER_ERROR_PERM;    /* only a thread runs contexts */
+
+    Sched* runner = &t_ctx_runner;
+    const ppu_context* caller = g_active_ctx;
+    u32 from = 0;
+    s32 result_cause = 0;
+    for (;;) {
+        LOCK();
+        Fiber* f = find_ctx(ea);
+        if (!f || f->state != F_READY) {
+            UNLOCK();
+            return f ? (s32)CELL_FIBER_ERROR_STAT : (s32)CELL_FIBER_ERROR_INVAL;
+        }
+        f->state    = F_RUNNING;
+        f->sched    = runner;
+        f->ctx_from = from;
+        f->ctx_req  = CTX_REQ_NONE;
+        UNLOCK();
+
+        /* r13 and the thread id are the running thread's, as on the PPU, where a switch leaves r13 alone. */
+        if (caller) {
+            f->ctx.gpr[13]   = caller->gpr[13];
+            f->ctx.thread_id = caller->thread_id;
+        }
+        ppu_context* saved_active = g_active_ctx;
+        t_cur        = f;
+        g_active_ctx = &f->ctx;
+        host_resume(runner, f);  /* back here when the context switches, returns or ends */
+        g_active_ctx = saved_active;
+        t_cur        = NULL;
+
+        LOCK();
+        if (f->state == F_DONE) {
+            result_cause = 0;
+        } else if (f->ctx_req == CTX_REQ_SWITCH) {
+            f->state = F_READY;
+            from = f->ea;
+            ea   = f->ctx_target;
+            UNLOCK();
+            continue;
+        } else {
+            f->state = F_READY;
+            result_cause = f->ctx_cause;
+        }
+        UNLOCK();
+        if (cause) vm_write32((u32)(uintptr_t)cause, (u32)result_cause);
+        if (fiberFrom) vm_write32((u32)(uintptr_t)fiberFrom, f->ea);
+        return CELL_OK;
+    }
+}
+
+/* From a context: run `context` instead; returns once some context switches back. `*fiberFrom` names it. */
+s32 cellFiberPpuContextSwitch(CellFiberPpuContext* context, CellFiberPpuContext** fiberFrom,
+                              const CellFiberPpuContextExecutionOption* option)
+{
+    (void)option;
+    Fiber* self = t_cur;
+    const u32 ea = (u32)(uintptr_t)context;
+    if (!ea) return (s32)CELL_FIBER_ERROR_NULL_POINTER;
+    if (!self || self->sched != &t_ctx_runner) return (s32)CELL_FIBER_ERROR_PERM;
+    if (ea == self->ea) {
+        if (fiberFrom) vm_write32((u32)(uintptr_t)fiberFrom, self->ea);
+        return CELL_OK;
+    }
+    LOCK();
+    Fiber* target = find_ctx(ea);
+    s32 rc = !target ? (s32)CELL_FIBER_ERROR_INVAL : target->state != F_READY ? (s32)CELL_FIBER_ERROR_STAT : CELL_OK;
+    UNLOCK();
+    if (rc != CELL_OK) return rc;
+
+    self->ctx_req    = CTX_REQ_SWITCH;
+    self->ctx_target = ea;
+    host_yield(self);            /* the runner resumes the target; we continue when switched back to */
+    if (fiberFrom) vm_write32((u32)(uintptr_t)fiberFrom, self->ctx_from);
+    return CELL_OK;
+}
+
+CellFiberPpuContext* cellFiberPpuContextSelf(void)
+{
+    const Fiber* f = t_cur;
+    return (CellFiberPpuContext*)(uintptr_t)(f && f->sched == &t_ctx_runner ? f->ea : 0);
+}
+
+/* From a context: back to the thread in cellFiberPpuContextRun with `cause`. Returns when the context runs again. */
+s32 cellFiberPpuContextReturnToThread(s32 cause)
+{
+    Fiber* self = t_cur;
+    if (!self || self->sched != &t_ctx_runner) return (s32)CELL_FIBER_ERROR_PERM;
+    self->ctx_req   = CTX_REQ_RETURN;
+    self->ctx_cause = cause;
+    host_yield(self);
+    return CELL_OK;
 }

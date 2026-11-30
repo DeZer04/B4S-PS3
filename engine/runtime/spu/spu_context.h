@@ -502,6 +502,21 @@ static inline void spu_context_init(spu_context* ctx, uint32_t spu_id)
     ctx->status = SPU_STATUS_STOPPED;
 }
 
+/* B4S: spu_context_init for a context that runs on a local store its caller owns (`ls`, SPU_LS_SIZE bytes, 16-byte
+ * aligned) -- a SPURS task's or job's freshly loaded store. The embedded ls_store is left untouched: zeroing it,
+ * copying the caller's store in and copying it back out moved 768 KB per task for nothing, at ~20 tasks a frame.
+ * Everything else is zeroed exactly as spu_context_init does. */
+static inline void spu_context_init_ls(spu_context* ctx, uint32_t spu_id, uint8_t* ls)
+{
+    const size_t lo = (size_t)((uint8_t*)ctx->ls_store - (uint8_t*)ctx);
+    const size_t hi = lo + sizeof(ctx->ls_store);
+    memset(ctx, 0, lo);
+    memset((uint8_t*)ctx + hi, 0, sizeof(*ctx) - hi);
+    ctx->ls     = ls;
+    ctx->spu_id = spu_id;
+    ctx->status = SPU_STATUS_STOPPED;
+}
+
 /* ---------------------------------------------------------------------------
  * Local store access helpers
  * -----------------------------------------------------------------------*/

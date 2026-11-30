@@ -218,6 +218,89 @@ int spu_elf_load_to_ls(const uint8_t* image, size_t image_size, uint8_t* ls, uin
     return 1;
 }
 
+/* B4S: spu_elf_load_to_ls into a buffer of ANY prior content, leaving it exactly as calloc + spu_elf_load_to_ls
+ * would: the file bytes of each PT_LOAD and zeros everywhere else. Only the bytes no segment's file part covers
+ * are zeroed first, so a task start no longer clears the image's share of the 256 KB just to copy over it, and a
+ * bss lying wholly in that zeroed part is not cleared a second time (MultiStream's is 170 KB). The copies and
+ * the remaining bss clears then run in program-header order as in spu_elf_load_to_ls, so overlapping segments
+ * resolve the same way. On a malformed image the whole store is zeroed and 0 returned. */
+int spu_elf_load_fresh(const uint8_t* image, size_t image_size, uint8_t* ls, uint32_t* entry_out)
+{
+    enum { MAXSEG = 32 };
+    struct { uint32_t vaddr, filesz, memsz, offset; } seg[MAXSEG];
+    int nseg = 0;
+    if (!image || !ls) return 0;
+    if (image_size < 0x34 ||
+        !(image[0] == 0x7F && image[1] == 'E' && image[2] == 'L' && image[3] == 'F') ||
+        image[4] != 1 || image[5] != 2) { memset(ls, 0, SPU_LS_SIZE); return 0; }
+    uint32_t e_entry     = rd_be32(image + 0x18);
+    uint32_t e_phoff     = rd_be32(image + 0x1C);
+    uint16_t e_phentsize = rd_be16(image + 0x2A);
+    uint16_t e_phnum     = rd_be16(image + 0x2C);
+    if (e_phentsize < 0x20) e_phentsize = 0x20;
+    for (uint16_t i = 0; i < e_phnum; i++) {
+        size_t po = (size_t)e_phoff + (size_t)i * e_phentsize;
+        if (po + 0x20 > image_size) break;
+        const uint8_t* ph = image + po;
+        if (rd_be32(ph + 0x00) != 1 /*PT_LOAD*/) continue;
+        uint32_t p_offset = rd_be32(ph + 0x04), p_vaddr = rd_be32(ph + 0x08);
+        uint32_t p_filesz = rd_be32(ph + 0x10), p_memsz = rd_be32(ph + 0x14);
+        if ((uint64_t)p_vaddr + p_memsz > SPU_LS_SIZE || (uint64_t)p_offset + p_filesz > image_size ||
+            nseg == MAXSEG) { memset(ls, 0, SPU_LS_SIZE); return 0; }
+        seg[nseg].vaddr = p_vaddr; seg[nseg].filesz = p_filesz;
+        seg[nseg].memsz = p_memsz; seg[nseg].offset = p_offset; nseg++;
+    }
+    /* Zero the complement of the union of the file ranges: walk the LS once, jumping over any file range. */
+    uint32_t pos = 0;
+    while (pos < SPU_LS_SIZE) {
+        uint32_t next = SPU_LS_SIZE, skip_to = pos;
+        for (int k = 0; k < nseg; k++) {
+            const uint32_t a = seg[k].vaddr, b = seg[k].vaddr + seg[k].filesz;
+            if (a == b) continue;
+            if (a <= pos && pos < b) { if (b > skip_to) skip_to = b; }
+            else if (a > pos && a < next) next = a;
+        }
+        if (skip_to > pos) { pos = skip_to; continue; }
+        memset(ls + pos, 0, next - pos);
+        pos = next;
+    }
+    for (int k = 0; k < nseg; k++) {
+        if (seg[k].filesz) memcpy(ls + seg[k].vaddr, image + seg[k].offset, seg[k].filesz);
+        if (seg[k].memsz > seg[k].filesz) {
+            /* Already zero unless another segment's file part overlaps it. */
+            const uint32_t a = seg[k].vaddr + seg[k].filesz, b = seg[k].vaddr + seg[k].memsz;
+            int overlap = 0;
+            for (int m = 0; m < nseg && !overlap; m++)
+                overlap = seg[m].filesz && seg[m].vaddr < b && a < seg[m].vaddr + seg[m].filesz;
+            if (overlap) memset(ls + a, 0, b - a);
+        }
+    }
+    if (entry_out) *entry_out = e_entry;
+    return 1;
+}
+
+#ifndef _WIN32
+/* B4S: one 256 KB local store per host thread, reused by every SPURS task that thread runs (with
+ * PS3RECOMP_SPU_TASK_POOL the pool threads run thousands each) instead of a calloc/free per task; freed when the
+ * thread exits. spu_elf_load_fresh gives it the content a fresh calloc'd store had. 128-byte aligned. */
+static pthread_key_t  s_task_ls_key;
+static pthread_once_t s_task_ls_once = PTHREAD_ONCE_INIT;
+static void spu_task_ls_free(void* p) { free(p); }
+static void spu_task_ls_key_init(void) { pthread_key_create(&s_task_ls_key, spu_task_ls_free); }
+static uint8_t* spu_task_ls_get(void)
+{
+    pthread_once(&s_task_ls_once, spu_task_ls_key_init);
+    uint8_t* ls = (uint8_t*)pthread_getspecific(s_task_ls_key);
+    if (!ls) {
+        void* p = NULL;
+        if (posix_memalign(&p, 128, SPU_LS_SIZE) != 0) return NULL;
+        ls = (uint8_t*)p;
+        pthread_setspecific(s_task_ls_key, ls);
+    }
+    return ls;
+}
+#endif
+
 size_t spu_elf_image_size(const uint8_t* image, size_t max_avail)
 {
     if (!image || max_avail < 0x34) return 0;
@@ -280,11 +363,18 @@ static uint64_t spu_workload_content_hash(const uint8_t* p, size_t n)
     for (; i < n; ++i) r = (r ^ p[i]) * 0x100000001B3ull;
     return r;
 }
+/* B4S: a hit compares the image with a copy of the bytes it was fingerprinted from (memcmp, SIMD in every libc)
+ * instead of hashing it again. Sengoku Basara 4 starts ~20 tasks a frame from one 119 KB job-runner image, and the
+ * content hash of each one was 1.5 % of the dispatching PPU thread's profile in battle. Byte equality is the
+ * stronger check of the two. The copy is compared and replaced under the lock, so it is never freed under a
+ * reader. PS3_FP_HASH=1 restores the content-hash path (A/B). */
 static uint64_t spu_workload_fingerprint_cached(const uint8_t* image, size_t n)
 {
     enum { SLOTS = 8 };
-    static struct { const uint8_t* image; size_t n; uint64_t content, fp; } s_fp[SLOTS];
+    static struct { const uint8_t* image; size_t n; uint64_t content, fp; uint8_t* copy; } s_fp[SLOTS];
     static unsigned s_next;
+    static int s_hash = -1;
+    if (s_hash < 0) s_hash = ps3_env_once("PS3_FP_HASH") ? 1 : 0;
 #ifdef _WIN32
     static SRWLOCK s_fp_lock = SRWLOCK_INIT;
 #define FP_LOCK()   AcquireSRWLockExclusive(&s_fp_lock)
@@ -294,20 +384,28 @@ static uint64_t spu_workload_fingerprint_cached(const uint8_t* image, size_t n)
 #define FP_LOCK()   pthread_mutex_lock(&s_fp_lock)
 #define FP_UNLOCK() pthread_mutex_unlock(&s_fp_lock)
 #endif
-    const uint64_t content = spu_workload_content_hash(image, n);
+    const uint64_t content = s_hash ? spu_workload_content_hash(image, n) : 0;
     FP_LOCK();
     for (unsigned i = 0; i < SLOTS; ++i)
-        if (s_fp[i].image == image && s_fp[i].n == n && s_fp[i].content == content) {
+        if (s_fp[i].image == image && s_fp[i].n == n &&
+            (s_hash ? s_fp[i].content == content : (s_fp[i].copy && memcmp(s_fp[i].copy, image, n) == 0))) {
             const uint64_t fp = s_fp[i].fp;
             FP_UNLOCK();
             return fp;
         }
     FP_UNLOCK();
     const uint64_t fp = spu_workload_fingerprint(image, n);
+    /* Copied before taking the lock; the bytes match fp unless the guest rewrites the image meanwhile, which the
+     * content hash could not rule out either. */
+    uint8_t* copy = s_hash ? NULL : (uint8_t*)malloc(n);
+    if (copy) memcpy(copy, image, n);
     FP_LOCK();
     const unsigned slot = s_next++ % SLOTS;
+    uint8_t* old = s_fp[slot].copy;
     s_fp[slot].image = image; s_fp[slot].n = n; s_fp[slot].content = content; s_fp[slot].fp = fp;
+    s_fp[slot].copy = copy;
     FP_UNLOCK();
+    free(old);
 #undef FP_LOCK
 #undef FP_UNLOCK
     return fp;
@@ -350,7 +448,7 @@ int spu_workload_dispatch(const uint8_t* image, uint32_t image_size,
         "[spu_workload] dispatch HIT fp=0x%016llX entry=0x%05X args=0x%08X image=%d -> running\n",
         (unsigned long long)fp, entry, args_ea, image_id);
 
-    spu_run_lifted_job_img(fn, ls, args_ea, image_id);
+    spu_run_lifted_job_abi_ex(fn, ls, args_ea, image_id, 0, 0, 0, 1);   /* B4S: in place, see spu_context_init_ls */
 
     free(ls);
     return 1;
@@ -545,6 +643,13 @@ static void spu_taskset_mark(uint32_t taskset_ea, uint32_t t, int on)
     ts_unlock();
 }
 
+/* B4S: cellSpursCreateTask sets g_ydkj_real_taskset_ea/taskid and dispatches under s_ts_lock, the lock the
+ * task-exit path (spu_taskset_task_exited) already holds while it does the same, so the slot a dispatch captures
+ * is always its own. Marked held: spu_taskset_mark inside the dispatch must not take it again (CreateTask has
+ * marked the slot running already). */
+void spu_task_dispatch_begin(void) { ts_lock(); s_ts_held = 1; }
+void spu_task_dispatch_end(void)   { s_ts_held = 0; ts_unlock(); }
+
 /* For cellSpursCreateTask: mark the slot running BEFORE its ready/enabled
  * bits go into the taskset, or a task exiting in between starts it too. */
 void spu_taskset_mark_running(uint32_t taskset_ea, uint32_t t)
@@ -587,8 +692,116 @@ void spu_taskset2_set_exit(uint32_t taskset_ea, uint32_t task, int exited, uint3
     spu_lockline_unlock();
 }
 
+/* B4S: exits per (taskset, task slot), for cellSpursJoinTask2. A task's slot is free again the moment it exits,
+ * and the next CreateTask -- often from another thread -- takes the lowest free slot, so a joiner that only
+ * watches the enabled bit can find it set again by an unrelated task and wait on that one instead (the inflate
+ * workers starved a join for 10 s that way). A count that advances on every exit cannot be undone. */
+static struct { uint32_t ea; volatile uint32_t exits[128]; } s_ts_exits[16];
+static volatile int s_ts_exits_n;
+static volatile uint32_t* spu_taskset_exit_slot(uint32_t taskset_ea, uint32_t task, int add)
+{
+    if (task >= 128) return NULL;
+    int n = __atomic_load_n(&s_ts_exits_n, __ATOMIC_ACQUIRE);
+    for (int i = 0; i < n; i++)
+        if (s_ts_exits[i].ea == taskset_ea) return &s_ts_exits[i].exits[task];
+    if (!add) return NULL;
+    static volatile long lock;
+    while (__atomic_exchange_n(&lock, 1, __ATOMIC_ACQUIRE)) {}
+    volatile uint32_t* r = NULL;
+    n = s_ts_exits_n;
+    for (int i = 0; i < n && !r; i++)
+        if (s_ts_exits[i].ea == taskset_ea) r = &s_ts_exits[i].exits[task];
+    if (!r && n < 16) {
+        s_ts_exits[n].ea = taskset_ea;
+        __atomic_store_n(&s_ts_exits_n, n + 1, __ATOMIC_RELEASE);
+        r = &s_ts_exits[n].exits[task];
+    }
+    __atomic_store_n(&lock, 0, __ATOMIC_RELEASE);
+    return r;
+}
+uint32_t spu_taskset_exit_count(uint32_t taskset_ea, uint32_t task)
+{
+    volatile uint32_t* c = spu_taskset_exit_slot(taskset_ea, task, 1);
+    return c ? __atomic_load_n(c, __ATOMIC_ACQUIRE) : 0;
+}
+
+/* B4S: task exits wake cellSpursJoinTask2 instead of a 1 ms sleep loop. In battle the game joins its MT Framework
+ * job runner ~100 times a frame, and each join slept at least a whole millisecond. */
+#ifdef _WIN32
+static SRWLOCK            s_exit_lock = SRWLOCK_INIT;
+static CONDITION_VARIABLE s_exit_cv;   /* zero-init == CONDITION_VARIABLE_INIT */
+#else
+static pthread_mutex_t s_exit_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  s_exit_cv   = PTHREAD_COND_INITIALIZER;
+#endif
+static void spu_taskset_exit_wake(void)
+{
+#ifdef _WIN32
+    AcquireSRWLockExclusive(&s_exit_lock); WakeAllConditionVariable(&s_exit_cv); ReleaseSRWLockExclusive(&s_exit_lock);
+#else
+    pthread_mutex_lock(&s_exit_lock); pthread_cond_broadcast(&s_exit_cv); pthread_mutex_unlock(&s_exit_lock);
+#endif
+}
+
+/* Wait, at most max_ms, until the task in slot `task` has exited since its exit count read `exits0`, or the slot's
+ * enabled bit (vm_base[en_ea] & bit) is clear. Returns 1 when either holds. One wait per call: the caller loops. */
+int spu_taskset_wait_exit(uint32_t taskset_ea, uint32_t task, uint32_t exits0, uint32_t en_ea, uint8_t bit,
+                          unsigned max_ms)
+{
+    extern uint8_t* vm_base;
+    volatile uint32_t* c = spu_taskset_exit_slot(taskset_ea, task, 1);
+#define B4S_EXITED() (!(*(volatile uint8_t*)(vm_base + en_ea) & bit) || \
+                      (c && __atomic_load_n(c, __ATOMIC_ACQUIRE) != exits0))
+    int done;
+#ifdef _WIN32
+    AcquireSRWLockExclusive(&s_exit_lock);
+    if (!(done = B4S_EXITED())) {
+        SleepConditionVariableSRW(&s_exit_cv, &s_exit_lock, max_ms, 0);
+        done = B4S_EXITED();
+    }
+    ReleaseSRWLockExclusive(&s_exit_lock);
+#else
+    pthread_mutex_lock(&s_exit_lock);
+    if (!(done = B4S_EXITED())) {
+        struct timespec ts;
+        clock_gettime(CLOCK_REALTIME, &ts);
+        ts.tv_nsec += (long)(max_ms % 1000u) * 1000000L;
+        ts.tv_sec  += (time_t)(max_ms / 1000u) + ts.tv_nsec / 1000000000L;
+        ts.tv_nsec %= 1000000000L;
+        pthread_cond_timedwait(&s_exit_cv, &s_exit_lock, &ts);
+        done = B4S_EXITED();
+    }
+    pthread_mutex_unlock(&s_exit_lock);
+#endif
+#undef B4S_EXITED
+    return done;
+}
+
 static void spu_taskset_task_exited(uint32_t taskset_ea, uint32_t done_task)
 {
+    /* B4S: SPU_TASKARG_DUMP=<task ELF EA hex>: on each exit of that task (first 12), print the 0x60 bytes its
+     * first argument word points at -- the job descriptor a create+join task reads and writes back. */
+    { static int s_on = -1; static uint32_t s_elf; static int s_n;
+      if (s_on < 0) { const char* e = ps3_env_once("SPU_TASKARG_DUMP"); s_elf = e ? (uint32_t)strtoul(e, 0, 16) : 0; s_on = s_elf != 0; }
+      if (s_on && done_task < 128) {
+          extern uint8_t* vm_base;
+          const uint8_t* ti = vm_base + taskset_ea + 0x80 + 0x30 * done_task;
+          const uint32_t elf = (((uint32_t)ti[0x14] << 24) | ((uint32_t)ti[0x15] << 16) | ((uint32_t)ti[0x16] << 8) | ti[0x17]) & ~0xFu;
+          const uint32_t a0 = ((uint32_t)ti[0] << 24) | ((uint32_t)ti[1] << 16) | ((uint32_t)ti[2] << 8) | ti[3];
+          if (elf == s_elf && a0 && __atomic_add_fetch(&s_n, 1, __ATOMIC_RELAXED) <= 12) {
+              const uint8_t* d = vm_base + a0;
+              fprintf(stderr, "[taskarg] exit task %u desc@0x%08X:", done_task, a0);
+              for (int o = 0; o < 0x60; o += 4) {
+                  if ((o & 15) == 0) fprintf(stderr, "\n   +%02X:", o);
+                  fprintf(stderr, " %02X%02X%02X%02X", d[o], d[o + 1], d[o + 2], d[o + 3]);
+              }
+              fprintf(stderr, "\n");
+          }
+      } }
+    if (done_task < 128) {
+        volatile uint32_t* c = spu_taskset_exit_slot(taskset_ea, done_task, 1);
+        if (c) __atomic_add_fetch(c, 1u, __ATOMIC_RELEASE);
+    }
     extern uint8_t* vm_base;
     extern uint32_t g_ydkj_real_taskset_ea, g_ydkj_real_taskid;
     extern void spu_lockline_lock(void); extern void spu_lockline_unlock(void);
@@ -641,6 +854,7 @@ static void spu_taskset_task_exited(uint32_t taskset_ea, uint32_t done_task)
     }
     spu_coh_notify_write(taskset_ea);
     spu_lockline_unlock();
+    if (done_task < 128) spu_taskset_exit_wake();   /* B4S: joiners (cellSpursJoinTask2) */
     for (int i = 0; i < n_start; i++) {
         fprintf(stderr, "[taskset] start task %u of taskset 0x%08X elf=0x%08X "
                         "(after task %u exited)\n", start_t[i], taskset_ea, start_elf[i], done_task);
@@ -668,6 +882,8 @@ static void spu_async_run(spu_async_job* j)
     if (spu_persist_ls_enabled() && j->taskset_ea && j->image_id != 22)
         ts_slot = ts_ls_get(j->taskset_ea, j->taskid);
     uint8_t* ls;
+    int ls_owned = 0;           /* B4S: this dispatch allocated `ls` and frees it */
+    int ls_fresh = 0;           /* B4S: `ls` holds stale bytes; load with spu_elf_load_fresh */
     if (ts_slot) {
 #ifdef _WIN32
         AcquireSRWLockExclusive(&ts_slot->lock);   /* serialize this taskset */
@@ -681,7 +897,13 @@ static void spu_async_run(spu_async_job* j)
                     j->taskset_ea, j->taskid, j->image_id,
                     ts_slot->loaded ? "REUSE (state retained)" : "first load"); fflush(stderr); }
     } else {
+#ifndef _WIN32
+        ls = spu_task_ls_get();   /* B4S: the thread's reused store (spu_task_ls_get) */
+        ls_fresh = 1;
+#else
         ls = (uint8_t*)calloc(1, SPU_LS_SIZE);
+        ls_owned = 1;
+#endif
     }
     if (ls) {
         uint32_t entry = 0;
@@ -689,7 +911,8 @@ static void spu_async_run(spu_async_job* j)
          * not persisting) -- reusing preserves the prior task's LS state. */
         int loaded = (ts_slot && ts_slot->loaded)
                    ? 1
-                   : (did_load = 1, spu_elf_load_to_ls(j->image, j->image_size, ls, &entry));
+                   : (did_load = 1, ls_fresh ? spu_elf_load_fresh(j->image, j->image_size, ls, &entry)
+                                             : spu_elf_load_to_ls(j->image, j->image_size, ls, &entry));
         if (ts_slot && did_load && loaded) ts_slot->loaded = 1;
         if (!loaded)
             fprintf(stderr, "[spu_workload] async image=%d ELF LOAD FAILED\n",
@@ -735,7 +958,8 @@ static void spu_async_run(spu_async_job* j)
                                                      j->args_ea, 23, 1, j->have_r3 ? j->r3 : 0, 0);
                 fprintf(stderr, "[cri] taskset policy RETURNED rc=%d\n", prc);
                 fflush(stderr);
-                free(ls); free(j); return;
+                if (ls_owned) free(ls);
+                free(j); return;
             }
             /* YDKJ HLE cri-task path (image 22, cri_mpvps3spurs.elf): the real
              * SPURS kernel/policy would build the task's SpursTasksetContext (LS
@@ -839,6 +1063,17 @@ static void spu_async_run(spu_async_job* j)
                     Sleep((unsigned)(atoi(d) * 1000));
 #endif
                 }
+                /* B4S: PS3_TASK_DELAY_MS=<ms> delays every task start on any host, to test whether a task
+                 * that exits at once ran before its creator had queued the work it looks for. */
+                const char* dm = ps3_env_once("PS3_TASK_DELAY_MS");
+                if (dm && *dm) {
+#ifdef _WIN32
+                    Sleep((DWORD)atoi(dm));
+#else
+                    const struct timespec ts = { atoi(dm) / 1000, (long)(atoi(dm) % 1000) * 1000000L };
+                    nanosleep(&ts, NULL);
+#endif
+                }
             }
             /* A generic SPURS taskset task (image != cri 22) MUST get its
              * SpursTasksetContext planted at LS 0x2700 -- the real kernel builds
@@ -857,9 +1092,12 @@ static void spu_async_run(spu_async_job* j)
                  * both audio tasks run task 1's descriptor). */
                 if (j->taskset_ea) {
                     spurs_pm_build_context(ls, j->taskset_ea, j->taskid, 0, 0);
-                    fprintf(stderr, "[taskset] built SpursTasksetContext image=%d "
-                            "taskset=0x%08X task=%u\n", j->image_id,
-                            j->taskset_ea, j->taskid); fflush(stderr);
+                    /* B4S: per task, so verbose only past the first few (a battle starts ~20 tasks a frame). */
+                    static int _n = 0;
+                    if (ps3_log_verbose() || PS3_LOG_FIRST(_n, 8)) {
+                        fprintf(stderr, "[taskset] built SpursTasksetContext image=%d "
+                                "taskset=0x%08X task=%u\n", j->image_id,
+                                j->taskset_ea, j->taskid); fflush(stderr); }
                 }
             }
             /* ---- Bink-layer probe + real-policy A/B (image 3 = binkspu) ----
@@ -945,8 +1183,10 @@ static void spu_async_run(spu_async_job* j)
                 #undef RDBE32
             }
             spu_serial_acquire();       /* one SPU task runs at a time (LBP_SPU_SERIAL) */
-            int32_t rc = spu_run_lifted_job_abi(j->fn, ls, j->args_ea, j->image_id,
-                                                1, j->have_r3 ? j->r3 : 0, 0);
+            /* B4S: in place (spu_context_init_ls): `ls` is this task's alone -- the thread's store, a fresh one,
+             * or the taskset's persistent one, which its lock serializes -- so nothing observes the difference. */
+            int32_t rc = spu_run_lifted_job_abi_ex(j->fn, ls, j->args_ea, j->image_id,
+                                                   1, j->have_r3 ? j->r3 : 0, 0, 1);
             /* YDKJ_CRI_RESUME: a real SPURS task is PERSISTENT -- on yield (num=0)
              * the kernel re-enters it when work is signaled. Our HLE runs it once,
              * so it polls the (concurrently PPU-updated) eaContext, finds no work,
@@ -968,8 +1208,8 @@ static void spu_async_run(spu_async_job* j)
                     memset(ls, 0, SPU_LS_SIZE);
                     uint32_t e2 = 0;
                     if (!spu_elf_load_to_ls(j->image, j->image_size, ls, &e2)) break;
-                    rc = spu_run_lifted_job_abi(j->fn, ls, j->args_ea, j->image_id,
-                                                1, j->have_r3 ? j->r3 : 0, 0);
+                    rc = spu_run_lifted_job_abi_ex(j->fn, ls, j->args_ea, j->image_id,
+                                                   1, j->have_r3 ? j->r3 : 0, 0, 1);
                     if (g_cri_video_dma) {
                         fprintf(stderr, "[cri] RESUME: cri task DECODED real video (attempt %d)\n", attempt);
                         break;
@@ -997,14 +1237,16 @@ static void spu_async_run(spu_async_job* j)
                   FILE* f = fopen(path, "wb");
                   if (f) { fwrite(ls, 1, SPU_LS_SIZE, f); fclose(f);
                       fprintf(stderr, "[spu_workload] wrote local store -> %s\n", path); } } }
-            fprintf(stderr, "[spu_workload] async image=%d RETURNED rc=%d "
-                    "(job ran to completion, did not loop)\n", j->image_id, rc);
+            { static int _n = 0;   /* B4S: per task; verbose only past the first few */
+              if (ps3_log_verbose() || PS3_LOG_FIRST(_n, 8))
+                fprintf(stderr, "[spu_workload] async image=%d RETURNED rc=%d "
+                        "(job ran to completion, did not loop)\n", j->image_id, rc); }
             spu_serial_release();
             if (j->taskset_ea) spu_taskset_task_exited(j->taskset_ea, j->taskid);
         }
         /* Persistent LS is retained in its taskset slot for the next task; a
          * per-dispatch LS is freed. */
-        if (!ts_slot) free(ls);
+        if (ls_owned) free(ls);
     }
     if (ts_slot) {
 #ifdef _WIN32
@@ -1057,6 +1299,44 @@ static int spu_task_pool_enabled(void)
 static void spu_async_pool_run(void* p) { spu_async_run((spu_async_job*)p); }
 #endif
 
+/* B4S: SPURS job binaries registered by guest address (tools/lift_spurs_jobs.py). A job's fingerprint covers
+ * sizeBinary bytes, which only its descriptor knows, but a binary linked into the EBOOT never moves; the first
+ * 32 bytes guard against a different image at the same address. Written before any job runs (constructors). */
+typedef struct {
+    uint32_t            ea;
+    spu_lifted_entry_fn fn;
+    int                 image_id;
+    uint8_t             sig[32];
+    const char*         name;
+} spu_job_ea_entry;
+static spu_job_ea_entry s_job_ea[64];
+static unsigned         s_job_ea_count;
+
+void spu_workload_register_job_ea(uint32_t ea, spu_lifted_entry_fn fn, int image_id,
+                                  const uint8_t sig[32], const char* name)
+{
+    if (s_job_ea_count >= sizeof s_job_ea / sizeof s_job_ea[0]) return;
+    spu_job_ea_entry* e = &s_job_ea[s_job_ea_count++];
+    e->ea = ea; e->fn = fn; e->image_id = image_id; e->name = name;
+    memcpy(e->sig, sig, sizeof e->sig);
+}
+
+static spu_lifted_entry_fn spu_job_ea_find(const uint8_t* image, uint32_t size, int* image_id)
+{
+    extern uint8_t* vm_base;
+    if (!vm_base || size < 32 || image < vm_base) return NULL;
+    const uint64_t off = (uint64_t)(image - vm_base);
+    if (off > 0xFFFFFFFFull) return NULL;
+    for (unsigned i = 0; i < s_job_ea_count; i++) {
+        const spu_job_ea_entry* e = &s_job_ea[i];
+        if (e->ea == (uint32_t)off && memcmp(image, e->sig, sizeof e->sig) == 0) {
+            *image_id = e->image_id;
+            return e->fn;
+        }
+    }
+    return NULL;
+}
+
 int spu_workload_dispatch_job(const uint8_t* image, uint32_t image_size,
                               uint32_t job_ea, uint32_t job_desc_size)
 {
@@ -1067,6 +1347,7 @@ int spu_workload_dispatch_job(const uint8_t* image, uint32_t image_size,
     int image_id = 0;
     for (unsigned i = 0; i < s_registry_count; i++)
         if (s_registry[i].fp == fp) { fn = s_registry[i].fn; image_id = s_registry[i].image_id; break; }
+    if (!fn) fn = spu_job_ea_find(image, image_size, &image_id);
     if (!fn) {
         /* Capped: an unlifted job a title dispatches every frame (Tornado
          * Outbreak's Wwise audio jobs) wrote 2 GB of these in three minutes,
@@ -1669,9 +1950,11 @@ int spu_workload_dispatch_async(const uint8_t* image, uint32_t image_size,
         if ((j->r3[0] >> 16) == 0x40) j->have_r3 = 1;   /* valid marker */
     }
 
-    fprintf(stderr,
-        "[spu_workload] dispatch HIT (async) fp=0x%016llX args=0x%08X image=%d -> spawning thread\n",
-        (unsigned long long)fp, args_ea, image_id);
+    { static int _n = 0;   /* B4S: per task; verbose only past the first few */
+      if (ps3_log_verbose() || PS3_LOG_FIRST(_n, 8))
+        fprintf(stderr,
+            "[spu_workload] dispatch HIT (async) fp=0x%016llX args=0x%08X image=%d -> spawning thread\n",
+            (unsigned long long)fp, args_ea, image_id); }
     if (args_ea) { extern uint8_t* vm_base; const uint8_t* c = vm_base + args_ea;
         static int _d=0; if (PS3_LOG_FIRST(_d, 1)) {
             /* Dump a larger window of the task context buffer + scan for any word

@@ -364,10 +364,11 @@ int spu_run_spurs_job(spu_lifted_entry_fn entry, int image_id,
     }
 
     /* ---- enter the job -------------------------------------------------- */
+    /* B4S: the job runs in place on `ls` (spu_context_init_ls), which is its alone and freed below; zeroing the
+     * context's own ls_store and copying 256 KB into it was a pure cost on every job. */
     spu_context ctx;
-    spu_context_init(&ctx, 0);
+    spu_context_init_ls(&ctx, 0, ls);
     ctx.image_id = image_id;
-    memcpy(ctx.ls, ls, SPU_LS_SIZE);
     /* SPU stack grows down. A function saves its link register in its
      * caller's frame, at 16($sp), so the entry's first store lands 16 bytes
      * above $sp. The cache buffers start right at stack_top: with $sp at

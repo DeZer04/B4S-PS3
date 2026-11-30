@@ -76,6 +76,8 @@ typedef struct {
  * A CellSpurs2 instance has 32 workloads, a CellSpurs one 16. */
 #define SPURS_MAX_WID 32
 static SpursWorkload s_workloads[SPURS_MAX_WID];
+/* B4S: wid -> job chain EA for the job chain workloads jc_publish adds; 0 = not a job chain. */
+static u32 s_jc_wkl_ea[SPURS_MAX_WID];
 static SpursTask     s_tasks[CELL_SPURS_MAX_TASK];
 static u32           s_next_task_id = 0;
 
@@ -330,6 +332,7 @@ static void spurs_ef_set_locked(uint32_t ea, u16 bits)
 
     for (int s = 0; s < CELL_SPURS_EVENT_FLAG_MAX_WAIT_SLOTS; s++) {
         if (pendingRecv & (0x8000u >> s)) {
+            if (vm_read8(ea + EF_IS_IWL)) continue;   /* B4S: addr is the CellSpurs, not a taskset */
             uint32_t taskset_ea = (uint32_t)vm_read64(ea + EF_ADDR);
             u32 taskId = vm_read8(ea + EF_WAITING_TASK_ID + s);
             if (ps3_log_verbose())
@@ -1066,6 +1069,8 @@ static s32 spurs_create_taskset(CellSpurs* spurs, CellSpursTaskset* taskset,
     g_ydkj_real_taskset_ea = taskset_ea;
 
     g_ydkj_real_spurs_ea = spurs_ea;   /* capture for the taskset-policy handoff (LS[0x1C0]) */
+    extern void b4s_spurs_note_workload(u32 spurs_ea, u32 obj_ea);
+    b4s_spurs_note_workload(spurs_ea, taskset_ea);
     /* Known to the runtime from now on, so tasks an SPU creates in it start
      * (spu_taskset_line_committed). */
     extern void spu_taskset_register(uint32_t ea);
@@ -1295,14 +1300,21 @@ s32 cellSpursCreateTask(CellSpursTaskset* taskset, CellSpursTaskId* taskId,
               spu_taskset2_set_exit(taskset_ea, i, 0, 0); }   /* fresh entry for a recycled id */
             spurs_taskset_add_task(taskset_ea, i, (uint64_t)elf_ea,
                                    (uint64_t)context_ea, task_arg, task_lsp);
-            /* Bridge to the image-22 dispatch so build_context uses this taskset+task. */
+            /* Bridge to the image-22 dispatch so build_context uses this taskset+task.
+             * B4S: from here to the dispatch below, under the lock the task-exit path sets these same globals
+             * under: two threads creating tasks at once handed each other's slot to the dispatch, so a task ran
+             * with another task's context and its own slot never exited (JoinTask2 waited forever). */
+            extern void spu_task_dispatch_begin(void); extern void spu_task_dispatch_end(void);
+            spu_task_dispatch_begin();
             g_ydkj_real_taskset_ea = taskset_ea;
             g_ydkj_real_taskid     = i;
 
-            printf("[cellSpurs] CreateTask(id=%u, entry=%p, arg=%08X %08X %08X %08X"
-                   " ctx=0x%08X lsp=%08X %08X %08X %08X)\n",
-                   s_tasks[i].id, elf, task_arg[0], task_arg[1], task_arg[2], task_arg[3],
-                   context_ea, task_lsp[0], task_lsp[1], task_lsp[2], task_lsp[3]);
+            { static int _n = 0;   /* B4S: per task (~20 a frame in battle); verbose only past the first few */
+              if (ps3_log_verbose() || PS3_LOG_FIRST(_n, 8))
+                printf("[cellSpurs] CreateTask(id=%u, entry=%p, arg=%08X %08X %08X %08X"
+                       " ctx=0x%08X lsp=%08X %08X %08X %08X)\n",
+                       s_tasks[i].id, elf, task_arg[0], task_arg[1], task_arg[2], task_arg[3],
+                       context_ea, task_lsp[0], task_lsp[1], task_lsp[2], task_lsp[3]); }
 
             /* One-shot: dump the memory the task argument points at, to find the
              * pointer that reads back 0 (the task GETs from EA 0 -> some field of
@@ -1377,6 +1389,7 @@ s32 cellSpursCreateTask(CellSpursTaskset* taskset, CellSpursTaskId* taskId,
                     spu_workload_dispatch_async(host_elf, (uint32_t)sz,
                                                 (uint32_t)(uintptr_t)context);
             }
+            spu_task_dispatch_end();
             return CELL_OK;
         }
     }
@@ -2175,6 +2188,30 @@ static DWORD WINAPI spurs_pm_worker(LPVOID p)
     return 0;
 }
 
+/* B4S: job chain workloads (jc_publish) have no policy module. A kick -- a wklSignal bit or a ready count, the
+ * way an SPU-side job guard notify or cellSpursKickJobChain raises it -- is consumed here and starts the host
+ * walker. Instance lock held. */
+static s32 jc_start(u64 jc_ea, const char* who);
+static void spurs_kick_job_chains(struct SpursInst* si)
+{
+    const u32 ea = si->ea, nwid = si->is2 ? SPURS_MAX_WID : 16u;
+    for (u32 wid = 0; wid < nwid; wid++) {
+        const u32 jc = s_jc_wkl_ea[wid];
+        if (!jc || s_workloads[wid].spurs_ea != ea) continue;
+        if (!(vm_read16(ea + wkl_signal_off(wid)) & wkl_signal_bit(wid)) && !vm_read8(ea + wkl_ready_off(wid)))
+            continue;
+        spu_lockline_lock();
+        const u16 signal = vm_read16(ea + wkl_signal_off(wid));
+        if (signal & wkl_signal_bit(wid))
+            ef_w16(ea + wkl_signal_off(wid), (u16)(signal & ~wkl_signal_bit(wid)));
+        vm_base[ea + wkl_ready_off(wid)] = 0;
+        ef_line_end(ea);
+        { static int n = 0; if (PS3_LOG_FIRST(n, 8))
+            printf("[cellSpurs] job chain 0x%08X kicked through its workload (wid=%u)\n", jc, wid); }
+        jc_start(jc, "WorkloadKick");
+    }
+}
+
 static DWORD WINAPI spurs_kernel_thread(LPVOID p)
 {
     struct SpursInst* si = (struct SpursInst*)p;
@@ -2203,6 +2240,7 @@ static DWORD WINAPI spurs_kernel_thread(LPVOID p)
         if (disabled) continue;
         u32 ea = si->ea;
         AcquireSRWLockExclusive(&s_workload_registry_lock);
+        spurs_kick_job_chains(si);
         if (!kick_pass) si->pass_no++;
         u32 enabled = vm_read32(ea + SPURS_WKL_ENABLED);
         for (u32 sn = 0; sn < si->nspus; sn++) {
@@ -2216,6 +2254,7 @@ static DWORD WINAPI spurs_kernel_thread(LPVOID p)
                     vm_read8(ea + wkl_state_off(wid)) != 2 ||
                     !s_workloads[wid].in_use || s_workloads[wid].spurs_ea != ea)
                     continue;
+                if (s_jc_wkl_ea[wid]) continue;   /* B4S: a job chain; spurs_kick_job_chains runs it */
                 if (!vm_read8(ea + wkl_info_off(wid) + 0x18 + sn))
                     continue; /* priority zero makes this physical lane ineligible */
                 u32 maxcont = wkl_count_get(ea, SPURS_WKL_MAXCONT, wid, si->is2);
@@ -2691,20 +2730,32 @@ s32 _cellSpursEventFlagInitialize(void* spurs, void* taskset,
                                     CellSpursEventFlag* eventFlag,
                                     u32 clearMode, u32 direction)
 {
-    (void)spurs; (void)taskset;
     printf("[cellSpurs] _EventFlagInitialize(clearMode=%u, dir=%u)\n",
            clearMode, direction);
     if (!eventFlag) return CELL_SPURS_TASK_ERROR_NULL_POINTER;
     /* Forward raw guest pointers; cellSpursEventFlagInitialize translates them
      * (translating here too would double-translate -> out-of-bounds). */
-    return cellSpursEventFlagInitialize((CellSpursTaskset*)taskset, eventFlag, clearMode, direction);
+    s32 rc = cellSpursEventFlagInitialize((CellSpursTaskset*)taskset, eventFlag, clearMode, direction);
+    /* B4S: no taskset makes an IWL flag, owned by the instance: isIwl = 1 and addr = the CellSpurs, which SPU
+     * code reads to find whom to notify. The SPU port is unattached (0xFF) until AttachLv2EventQueue. */
+    const u32 ea = (u32)(uintptr_t)eventFlag;
+    if (rc == CELL_OK) {
+        vm_write8(ea + EF_SPU_PORT, 0xFF);
+        if (!taskset && spurs) {
+            vm_write8(ea + EF_IS_IWL, 1);
+            vm_write64(ea + EF_ADDR, (u64)(uintptr_t)spurs);
+        }
+    }
+    return rc;
 }
 
 /* _cellSpursSendSignal — internal signal delivery */
 s32 _cellSpursSendSignal(void* taskset, u32 taskId)
 {
     uint32_t taskset_ea = (uint32_t)(uintptr_t)taskset;
-    printf("[cellSpurs] _SendSignal(taskset=0x%08X id=%u)\n", taskset_ea, taskId);
+    { static int _n = 0;   /* B4S: the audio task is signalled every few ms; verbose only past the first few */
+      if (ps3_log_verbose() || PS3_LOG_FIRST(_n, 8))
+        printf("[cellSpurs] _SendSignal(taskset=0x%08X id=%u)\n", taskset_ea, taskId); }
     /* Real delivery now that SPU tasks execute (comment was stale). */
     if (taskset_ea) spu_taskset_signal_task(taskset_ea, taskId);
     return CELL_OK;
@@ -2843,6 +2894,47 @@ static s32 jc_register(u32 jc_ea, u32 entry_ea, u16 size_desc, u16 max_grab,
  * chain 00 06 06 06 00 00 00 00 and sets up an output ring for SPUs 1-3 only,
  * so a job that says it is on SPU 0 finds a ring of size 0. Remember which
  * SPUs the table allows. */
+/* B4S: the guest CellSpursJobChain (0x100 bytes) and its SPURS workload. The struct was left all zero, but SPU
+ * code reads it: a job guard's last notify (cellSpursJobGuardNotify on the SPU, as MT Framework's job runner
+ * does) takes jmVer, workloadId and the spurs pointer from it and kicks the chain's workload through the
+ * instance -- a wklSignal bit for jmVer >= 2, the ready count below that. The chain is therefore registered as a
+ * workload of its instance with no policy module; the kernel thread starts the host walker when that workload
+ * is kicked (s_jc_wkl_ea). Field offsets follow the SDK layout as RPCS3's cellSpurs.h documents it. */
+enum {
+    JC_PC = 0x00, JC_IS_HALTED = 0x23, JC_AUTO_READY = 0x24, JC_INIT_SPU_COUNT = 0x28, JC_TAG1 = 0x2A,
+    JC_TAG2 = 0x2B, JC_VAL2C = 0x2C, JC_JM_VER = 0x2D, JC_MAX_GRAB = 0x70, JC_SIZE_DESC = 0x72, JC_WID = 0x74,
+    JC_SPURS = 0x78, JC_ERROR = 0x80, JC_CAUSE = 0x88, JC_SDK_VER = 0x90, JC_MEM_CHECK = 0x94, JC_SIZE = 0x100,
+};
+
+/* Fields not given by the creator are zero: jm_ver 1 (REVISION_1) for the plain create, the attribute's
+ * jmVer otherwise. */
+static void jc_publish(u32 spurs_ea, u32 jc_ea, u32 entry_ea, u16 size_desc, u16 max_grab, u32 prio_ea,
+                       u32 max_cont, u8 jm_ver, u32 sdk_ver, u8 tag1, u8 tag2, u8 val2c, u8 init_spus,
+                       u8 mem_check)
+{
+    for (u32 o = 0; o < JC_SIZE; o += 8) vm_write64(jc_ea + o, 0);
+    vm_write32(jc_ea + JC_WID, SPURS_MAX_WID);   /* "no workload" until the add below succeeds */
+    const s32 rc = cellSpursAddWorkload((CellSpurs*)(uintptr_t)spurs_ea,
+                                        (CellSpursWorkloadId*)(uintptr_t)(jc_ea + JC_WID),
+                                        NULL, 0, jc_ea, (const u8*)(uintptr_t)prio_ea, 1, max_cont);
+    const u32 wid = vm_read32(jc_ea + JC_WID);
+    if (rc == CELL_OK && wid < SPURS_MAX_WID) s_jc_wkl_ea[wid] = jc_ea;
+    vm_write64(jc_ea + JC_PC, entry_ea);
+    vm_write8(jc_ea + JC_IS_HALTED, 0);
+    vm_write8(jc_ea + JC_INIT_SPU_COUNT, init_spus);
+    vm_write8(jc_ea + JC_TAG1, tag1);
+    vm_write8(jc_ea + JC_TAG2, tag2);
+    vm_write8(jc_ea + JC_VAL2C, val2c);
+    vm_write8(jc_ea + JC_JM_VER, jm_ver);
+    vm_write16(jc_ea + JC_MAX_GRAB, max_grab);
+    vm_write16(jc_ea + JC_SIZE_DESC, size_desc);
+    vm_write64(jc_ea + JC_SPURS, spurs_ea);
+    vm_write32(jc_ea + JC_SDK_VER, sdk_ver);
+    vm_write8(jc_ea + JC_MEM_CHECK, mem_check);
+    printf("[cellSpurs] job chain 0x%08X published: wid=%u jmVer=%u spurs=0x%08X (rc=0x%08X)\n",
+           jc_ea, wid, jm_ver, spurs_ea, (u32)rc);
+}
+
 static void jc_set_priority(u32 jc_ea, u32 prio_ea)
 {
     if (!prio_ea || prio_ea >= 0x10000000u) return;   /* same bound as the entry dumps */
@@ -2892,6 +2984,16 @@ s32 cellSpursCreateJobChainWithAttribute(u64 spurs_ea, u64 jc_ea, u64 attr_ea)
     s32 rc = jc_register((u32)jc_ea, entry, (u16)(sd_mg >> 16), (u16)(sd_mg & 0xFFFFu),
                          "CreateJobChainWithAttribute");
     jc_set_priority((u32)jc_ea, (u32)attr_ea + JCATTR_PRIORITY);
+    if (rc == CELL_OK) {
+        extern void b4s_spurs_note_workload(u32, u32); b4s_spurs_note_workload((u32)spurs_ea, (u32)jc_ea);
+        const u32 a = (u32)attr_ea, max_size = vm_read32(a + JCATTR_MAX_SIZE_D);
+        const u8 val2c = (u8)((vm_read32(a + JCATTR_FIXED_MEM) ? 0x80u : 0u) |
+                              (max_size >= 0x100 ? (((max_size - 0x100) / 128) & 7u) << 4 : 0u));
+        jc_publish((u32)spurs_ea, (u32)jc_ea, entry, (u16)(sd_mg >> 16), (u16)(sd_mg & 0xFFFFu),
+                   a + JCATTR_PRIORITY, vm_read32(a + JCATTR_MAX_CONT), (u8)vm_read32(a + JCATTR_REVISION),
+                   vm_read32(a + JCATTR_SDKVERSION), (u8)vm_read32(a + JCATTR_TAG1), (u8)vm_read32(a + JCATTR_TAG2),
+                   val2c, (u8)vm_read32(a + JCATTR_INIT_SPU), 0);
+    }
     return rc;
 }
 
@@ -2929,6 +3031,11 @@ s32 cellSpursCreateJobChain(u64 spurs_ea, u64 jc_ea, u64 entry_ea,
     s32 rc = jc_register((u32)jc_ea, (u32)entry_ea, (u16)sizeJobDescriptor,
                          (u16)maxGrabbedJob, "CreateJobChain");
     jc_set_priority((u32)jc_ea, (u32)prio_ea);
+    if (rc == CELL_OK) {
+        extern void b4s_spurs_note_workload(u32, u32); b4s_spurs_note_workload((u32)spurs_ea, (u32)jc_ea);
+        jc_publish((u32)spurs_ea, (u32)jc_ea, (u32)entry_ea, (u16)sizeJobDescriptor, (u16)maxGrabbedJob,
+                   (u32)prio_ea, maxContention, 1, 0, 0, 0, 0, 0, 0);
+    }
     return rc;
 }
 
@@ -4192,5 +4299,154 @@ s32 cellSpursLFQueueAttachLv2EventQueue(u64 queue_ea)
 {
     static int _n = 0;
     if (PS3_LOG_FIRST(_n, 8)) printf("[cellSpurs] LFQueueAttachLv2EventQueue(q=0x%08X)\n", (u32)queue_ea);
+    return CELL_OK;
+}
+
+/* =========================================================================
+ * B4S: the SPURS queries Sengoku Basara 4 imports that had no handler. Each one
+ * was faked CELL_OK with its out-parameter untouched, so the title read stack
+ * garbage back: cellSpursGetSpuThreadId's ids sent sys_spu_thread_connect_event
+ * to threads 0x7, 0xA8, 0x40800000 ...
+ * =====================================================================*/
+
+/* Owner instance and workload id of each taskset and job chain, in creation order per instance, as SPURS
+ * numbers its workloads. Host-side only: the guest taskset keeps the wid the PM was built with. */
+#define B4S_MAX_WKL_OBJS 128
+static struct { u32 obj, spurs, wid; } s_b4s_wkl[B4S_MAX_WKL_OBJS];
+static int s_b4s_wkl_n;
+static SRWLOCK s_b4s_wkl_lock = SRWLOCK_INIT;
+
+void b4s_spurs_note_workload(u32 spurs_ea, u32 obj_ea)
+{
+    AcquireSRWLockExclusive(&s_b4s_wkl_lock);
+    u32 wid = 0;
+    int slot = -1;
+    for (int i = 0; i < s_b4s_wkl_n; i++) {
+        if (s_b4s_wkl[i].obj == obj_ea) slot = i;
+        else if (s_b4s_wkl[i].spurs == spurs_ea) wid++;
+    }
+    if (slot < 0 && s_b4s_wkl_n < B4S_MAX_WKL_OBJS) slot = s_b4s_wkl_n++;
+    if (slot >= 0) { s_b4s_wkl[slot].obj = obj_ea; s_b4s_wkl[slot].spurs = spurs_ea; s_b4s_wkl[slot].wid = wid; }
+    ReleaseSRWLockExclusive(&s_b4s_wkl_lock);
+}
+
+static int b4s_spurs_lookup_workload(u32 obj_ea, u32* spurs_ea, u32* wid)
+{
+    int found = 0;
+    AcquireSRWLockShared(&s_b4s_wkl_lock);
+    for (int i = 0; i < s_b4s_wkl_n; i++) {
+        if (s_b4s_wkl[i].obj != obj_ea) continue;
+        if (spurs_ea) *spurs_ea = s_b4s_wkl[i].spurs;
+        if (wid) *wid = s_b4s_wkl[i].wid;
+        found = 1;
+        break;
+    }
+    ReleaseSRWLockShared(&s_b4s_wkl_lock);
+    return found;
+}
+
+/* cellSpursTasksetGetSpursAddress(const CellSpursTaskset*, CellSpurs**) */
+s32 cellSpursTasksetGetSpursAddress(u64 taskset_ea, u64 spurs_out_ea)
+{
+    if (!taskset_ea || !spurs_out_ea) return CELL_SPURS_TASK_ERROR_NULL_POINTER;
+    if ((u32)taskset_ea & 0x7Fu) return CELL_SPURS_TASK_ERROR_ALIGN;
+    const u32 spurs_ea = (u32)vm_read64((u32)taskset_ea + CSTS_SPURS);
+    if (!spurs_ea) return CELL_SPURS_TASK_ERROR_SRCH;
+    vm_write32((u32)spurs_out_ea, spurs_ea);
+    return CELL_OK;
+}
+
+/* cellSpursGetTasksetId(const CellSpursTaskset*, CellSpursWorkloadId*) */
+s32 cellSpursGetTasksetId(u64 taskset_ea, u64 wid_out_ea)
+{
+    if (!taskset_ea || !wid_out_ea) return CELL_SPURS_TASK_ERROR_NULL_POINTER;
+    if ((u32)taskset_ea & 0x7Fu) return CELL_SPURS_TASK_ERROR_ALIGN;
+    u32 wid;
+    if (!b4s_spurs_lookup_workload((u32)taskset_ea, NULL, &wid)) return CELL_SPURS_TASK_ERROR_SRCH;
+    vm_write32((u32)wid_out_ea, wid);
+    return CELL_OK;
+}
+
+/* cellSpursJobChainGetSpursAddress(const CellSpursJobChain*, CellSpurs**) */
+s32 cellSpursJobChainGetSpursAddress(u64 jc_ea, u64 spurs_out_ea)
+{
+    if (!jc_ea || !spurs_out_ea) return CELL_SPURS_TASK_ERROR_NULL_POINTER;
+    u32 spurs_ea;
+    if (!b4s_spurs_lookup_workload((u32)jc_ea, &spurs_ea, NULL)) return CELL_SPURS_TASK_ERROR_SRCH;
+    vm_write32((u32)spurs_out_ea, spurs_ea);
+    return CELL_OK;
+}
+
+/* cellSpursGetSpuThreadId(CellSpurs*, sys_spu_thread_t* thread, unsigned* nThreads): `*nThreads` is the array's
+ * capacity on entry and the count written on return. There are no lv2 SPU threads behind a SPURS instance here,
+ * so the ids are synthetic; sys_spu_thread_connect_event on one binds the port in the SPURS port table, the route
+ * SPURS user events take (spurs_port_queue). */
+#define B4S_SPURS_TID_BASE 0xB4000000u
+s32 cellSpursGetSpuThreadId(u64 spurs_ea, u64 thread_out_ea, u64 nthreads_ea)
+{
+    if (!spurs_ea || !thread_out_ea || !nthreads_ea) return CELL_SPURS_CORE_ERROR_NULL_POINTER;
+    if ((u32)spurs_ea & 0x7Fu) return CELL_SPURS_CORE_ERROR_ALIGN;
+    struct SpursInst* si = spurs_inst_find((u32)spurs_ea);
+    if (!si) return CELL_SPURS_CORE_ERROR_STAT;
+    u32 n = si->nspus;
+    const u32 cap = vm_read32((u32)nthreads_ea);
+    if (cap < n) n = cap;
+    const u32 tag = (((u32)spurs_ea >> 7) & 0xFFFFu) << 4;
+    for (u32 i = 0; i < n; i++) vm_write32((u32)thread_out_ea + i * 4u, B4S_SPURS_TID_BASE | tag | i);
+    vm_write32((u32)nthreads_ea, n);
+    printf("[cellSpurs] GetSpuThreadId(spurs=0x%08X) -> %u synthetic thread id(s)\n", (u32)spurs_ea, n);
+    return CELL_OK;
+}
+
+/* sys_spu_thread_connect_event on an id from cellSpursGetSpuThreadId: bind `spup` to `queue` for SPURS SPU code.
+ * Returns 0 when `tid` is not one of those ids. */
+int b4s_spurs_connect_thread_event(uint32_t tid, uint32_t queue, uint32_t spup)
+{
+    if ((tid & 0xFF000000u) != B4S_SPURS_TID_BASE || spup >= 64) return 0;
+    AcquireSRWLockExclusive(&s_spurs_queue_lock);
+    s_spurs_port_queue[spup] = queue;
+    ReleaseSRWLockExclusive(&s_spurs_queue_lock);
+    return 1;
+}
+
+/* cellSpursJoinTask2(CellSpursTaskset*, CellSpursTaskId, s32* exitCode): wait until the task has exited (the
+ * runtime clears its enabled bit then) and return its exit code. PS3_JOINTASK2_TIMEOUT_MS (default 10000, 0 =
+ * forever) bounds the wait, so a task the runtime never ends shows up in the log instead of hanging the caller. */
+s32 cellSpursJoinTask2(u64 taskset_ea, u32 taskId, u64 exit_code_ea)
+{
+    if (!taskset_ea) return CELL_SPURS_TASK_ERROR_NULL_POINTER;
+    if ((u32)taskset_ea & 0x7Fu) return CELL_SPURS_TASK_ERROR_ALIGN;
+    if (taskId >= CELL_SPURS_MAX_TASK) return CELL_SPURS_TASK_ERROR_INVAL;
+    static long long s_timeout = -1;
+    if (s_timeout < 0) { const char* e = getenv("PS3_JOINTASK2_TIMEOUT_MS"); s_timeout = e ? atoll(e) : 10000; }
+    const u32 en_ea = (u32)taskset_ea + CSTS_ENABLED + taskId / 8u;
+    const u8 bit = (u8)(0x80u >> (taskId % 8u));
+    extern unsigned long long ps3_ms_now(void);
+    extern uint32_t spu_taskset_exit_count(uint32_t taskset_ea, uint32_t task);
+    const unsigned long long start = ps3_ms_now();
+    /* Done when the slot is free or a task in it has exited since the join began: the enabled bit alone can be
+     * set again by another thread's CreateTask taking the slot (spu_taskset_exit_count). */
+    const uint32_t exits0 = spu_taskset_exit_count((u32)taskset_ea, taskId);
+    while ((*(volatile u8*)(vm_base + en_ea) & bit) && spu_taskset_exit_count((u32)taskset_ea, taskId) == exits0) {
+        if (s_timeout > 0 && ps3_ms_now() - start >= (unsigned long long)s_timeout) {
+            printf("[cellSpurs] JoinTask2(taskset=0x%08X id=%u) still running after %lld ms -- returning\n",
+                   (u32)taskset_ea, taskId, s_timeout);
+            break;
+        }
+        /* Woken by the task's exit (spu_taskset_wait_exit); 50 ms bounds a missed wake.
+         * PS3_JOINTASK2_POLL=1 restores the 1 ms sleep loop (A/B). */
+        static int s_poll = -1;
+        if (s_poll < 0) { const char* e = getenv("PS3_JOINTASK2_POLL"); s_poll = e && *e == '1'; }
+        if (s_poll) { usleep(1000); continue; }
+        extern int spu_taskset_wait_exit(uint32_t, uint32_t, uint32_t, uint32_t, uint8_t, unsigned);
+        spu_taskset_wait_exit((u32)taskset_ea, taskId, exits0, en_ea, bit, 50);
+    }
+    u32 code = 0;
+    /* A Taskset2 records it at +0x1980 (spu_taskset2_set_exit: exit code at +8 of the 16-byte entry). */
+    const u32 rec = (u32)taskset_ea + 0x1980u + 16u * taskId;
+    if ((vm_base[rec + 15] & 0xFu) == 2) code = vm_read32(rec + 8);
+    if (exit_code_ea) vm_write32((u32)exit_code_ea, code);
+    static int _n = 0;
+    if (PS3_LOG_FIRST(_n, 8)) printf("[cellSpurs] JoinTask2(taskset=0x%08X id=%u) -> exit %d\n", (u32)taskset_ea, taskId, (s32)code);
     return CELL_OK;
 }

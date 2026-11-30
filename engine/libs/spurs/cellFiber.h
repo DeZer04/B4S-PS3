@@ -84,6 +84,24 @@ CellFiberPpu* cellFiberPpuSelf(void);
 s32 cellFiberPpuSendSignal(CellFiberPpu* fiber, u32* numWorker);
 s32 cellFiberPpuJoinFiber(CellFiberPpu* fiber, s32* status);
 
+/* B4S: contexts, the scheduler-less layer (Sengoku Basara 4 uses only these). `entry` is the guest OPD of a
+ * void(u64) function. Run is for a thread; Switch, Self and ReturnToThread for a running context. */
+#define CELL_FIBER_PPU_CONTEXT_ALIGN 16
+typedef struct CellFiberPpuContext                CellFiberPpuContext;
+typedef struct CellFiberPpuContextAttribute       CellFiberPpuContextAttribute;
+typedef struct CellFiberPpuContextExecutionOption CellFiberPpuContextExecutionOption;
+
+s32 _cellFiberPpuContextAttributeInitialize(CellFiberPpuContextAttribute* attr, u32 sdkVersion);
+s32 cellFiberPpuContextInitialize(CellFiberPpuContext* context, u32 entry, u64 arg, void* eaStack, u32 sizeStack,
+                                  const CellFiberPpuContextAttribute* attr);
+s32 cellFiberPpuContextFinalize(CellFiberPpuContext* context);
+s32 cellFiberPpuContextRun(CellFiberPpuContext* context, s32* cause, CellFiberPpuContext** fiberFrom,
+                           const CellFiberPpuContextExecutionOption* option);
+s32 cellFiberPpuContextSwitch(CellFiberPpuContext* context, CellFiberPpuContext** fiberFrom,
+                              const CellFiberPpuContextExecutionOption* option);
+CellFiberPpuContext* cellFiberPpuContextSelf(void);
+s32 cellFiberPpuContextReturnToThread(s32 cause);
+
 #ifdef __cplusplus
 }
 #endif

@@ -201,6 +201,19 @@ static void spu_put_watch_hit(const spu_context* spu, uint32_t lsa, uint64_t ea,
             cmd & 0xFFu, (uint32_t)ea, lsa & SPU_LS_MASK, size, watch, before, after);
 }
 
+/* B4S: one gate for the env-armed diagnostics of mfc_do_transfer and mfc_submit. They run millions of times a
+ * second in Sengoku Basara 4's battle, and tested some thirty separately latched getenv flags on every DMA, all of
+ * them off in a normal run; spread through the functions they also kept the working registers spilled. spu_dma_diag()
+ * is nonzero only when at least one of those variables is set (spu_dma_diag_init lists them), and each
+ * diagnostic then still tests its own flag exactly as before. */
+extern int g_spu_dma_diag;           /* -1 not read yet, 0 none set, 1 some set */
+int spu_dma_diag_init(void);         /* spu_channels.c */
+static inline int spu_dma_diag(void)
+{
+    const int v = __atomic_load_n(&g_spu_dma_diag, __ATOMIC_RELAXED);
+    return v > 0 || (v < 0 && spu_dma_diag_init());
+}
+
 /*
  * Execute a single DMA transfer between local store and main memory.
  * Returns 0 on success, -1 on error.
@@ -208,12 +221,14 @@ static void spu_put_watch_hit(const spu_context* spu, uint32_t lsa, uint64_t ea,
 static inline int mfc_do_transfer(spu_context* spu, uint32_t lsa, uint64_t ea,
                                    uint32_t size, uint32_t cmd)
 {
+    if (spu_dma_diag()) { /* B4S: armed diagnostics only (spu_dma_diag) */
     { static uint32_t s_pw = 1u;   /* 1: not read yet, 0: off, else the watched word */
       if (s_pw == 1u) { const char* e = getenv("PS3RECOMP_SPU_PUT_WATCH");
                         s_pw = e && *e ? (uint32_t)strtoul(e, 0, 16) & ~3u : 0u; }
       if (s_pw && (mfc_is_put(cmd) || (cmd & 0xFFFFu) == MFC_SDCRZ_CMD) &&
           !(ea >> 32) && (uint32_t)ea <= s_pw && s_pw - (uint32_t)ea < size)
           spu_put_watch_hit(spu, lsa, ea, size, cmd, s_pw); }
+    }
     /* Upper16 command-channel bits carry replacement/transfer class IDs. */
     if ((cmd & 0xFFFFu) == MFC_SDCRZ_CMD) {
         /* CBEA 1.02 section 7.7.3: SDCRZ writes zeros in EA space, without an
@@ -247,6 +262,7 @@ static inline int mfc_do_transfer(spu_context* spu, uint32_t lsa, uint64_t ea,
         spu_lockline_unlock();
         return 0;
     }
+    if (spu_dma_diag()) {
     /* SPU_DMA_WATCH=<hex>: report any transfer whose destination RANGE covers
      * this guest address. A DMA landing in the loaded ELF image is always a
      * bug, and it is invisible to the sampling traces -- YDKJ had an SPU job
@@ -284,6 +300,7 @@ static inline int mfc_do_transfer(spu_context* spu, uint32_t lsa, uint64_t ea,
                 fprintf(stderr, "[dma-range] %.0f B/s put, %.0f B/s get\n",
                         s_put * 1000.0 / (now - s_t0), s_get * 1000.0 / (now - s_t0));
                 s_put = s_get = 0; s_t0 = now; } } } }
+    }
     /* Malformed transfers are REJECTED, as the hardware MFC does. The rules
      * are the ones the SDK's own dma.h asserts: a non-zero size, at most
      * 16 KB, a multiple of 16 once >= 16 bytes, and LSA/EA sharing 16-byte
@@ -319,6 +336,7 @@ static inline int mfc_do_transfer(spu_context* spu, uint32_t lsa, uint64_t ea,
                           lsa, (uint32_t)ea, size);
               return 0;
           } } }
+    if (spu_dma_diag()) {
     /* SPU_DMACHK=1: report transfers that break the MFC rules the guest's own
      * dma.h asserts on -- size 0 or > 16 KB, size not a multiple of 16 for
      * transfers of 16+ bytes, or LSA/EA not sharing 16-byte alignment. */
@@ -444,6 +462,7 @@ static inline int mfc_do_transfer(spu_context* spu, uint32_t lsa, uint64_t ea,
                       spu->image_id, (uint32_t)spu->pc & SPU_LS_MASK,
                       (uint32_t)ea, size, lsa);
       } }
+    }
     /* Validate size */
     if (size == 0 || size > MFC_MAX_DMA_SIZE)
         return -1;
@@ -506,6 +525,7 @@ static inline int mfc_do_transfer(spu_context* spu, uint32_t lsa, uint64_t ea,
     uint8_t* ls_ptr = &spu->ls[lsa];
     uint8_t* ea_ptr = vm_base + (uint32_t)ea; /* PS3 uses 32-bit effective addresses for SPU DMA */
 
+    if (spu_dma_diag()) {
     /* SPU_STACKEA_WATCH=1: the LBP JobManagerWorker completion protocol hands the
      * SPU job a completion-word EA (param[4]) that lives on the PPU stack
      * (0xD00Cxxxx = VM_STACK_BASE region); the job must DMA a nonzero word there
@@ -550,12 +570,14 @@ static inline int mfc_do_transfer(spu_context* spu, uint32_t lsa, uint64_t ea,
                     mfc_is_get(cmd) ? "GET" : "PUT", lsa, (uint32_t)ea, size, spu->image_id,
                     (uint32_t)spu->pc); }
       } }
+    }
     /* Detect the cri task actually DECODING: a GET of the real video payload
      * (large, from a non-context EA) as opposed to the 64-byte context handshake
      * DMAs. Set a flag the dispatcher polls to know the task got real work. */
     { extern int g_cri_video_dma;
       if (spu->image_id == 22 && mfc_is_get(cmd) && size > 0x100)
           g_cri_video_dma = 1; }
+    if (spu_dma_diag()) {
     /* SPU_DSP_IMAGE_EA -- recover an SPU image load whose source address the
      * title lost. You Don't Know Jack's FMOD mixer relocates a DSP plugin into
      * local store and calls it, but the descriptor it builds carries a NULL
@@ -631,7 +653,9 @@ static inline int mfc_do_transfer(spu_context* spu, uint32_t lsa, uint64_t ea,
             return 0;
         }
     }
+    }
     if (mfc_is_get(cmd)) {
+        if (spu_dma_diag()) {
         /* LBP overlay-load diagnosis: a GET of the FMOD overlay descriptor
          * (32B from ~0x94Fxxx) then a large GET from a NULL source = the
          * overlay never loads. Dump the descriptor content to see where the
@@ -660,8 +684,10 @@ static inline int mfc_do_transfer(spu_context* spu, uint32_t lsa, uint64_t ea,
                               lsa, (uint32_t)ea, size, (uint32_t)spu->pc, spu->image_id, "\n");
               }
           } }
+        }
         /* GET: main memory -> local store */
         memcpy(ls_ptr, ea_ptr, size);
+        if (spu_dma_diag()) {
         /* SPU_STACKEA_WATCH (b): scan the just-loaded payload for a 0xD00Cxxxx
          * dword = the completion-word EA arriving in a job buffer. */
         { static int s_se = -1; if (s_se < 0) s_se = getenv("SPU_STACKEA_WATCH") ? 1 : 0;
@@ -688,11 +714,13 @@ static inline int mfc_do_transfer(spu_context* spu, uint32_t lsa, uint64_t ea,
                   fprintf(stderr, "[spu-SMC] img=%d DMA-GET into CODE @0x%05X size=%u ea=0x%08X pc=0x%05X\n",
                           spu->image_id, lsa, size, (uint32_t)ea, (uint32_t)spu->pc & SPU_LS_MASK);
           } }
+        }
         /* Swappable-overlay tracking: a GET from a registered overlay source
          * (by EA or by content signature) marks that overlay's lifted
          * functions resident for this context. */
         { extern void spu_overlay_note_get(spu_context*, uint32_t, const uint8_t*, uint32_t);
           spu_overlay_note_get(spu, (uint32_t)ea, (const uint8_t*)ls_ptr, size); }
+        if (spu_dma_diag()) {
         /* SPU_LS_WATCH: a DMA GET landing on a watched LS line is how the PPU
          * delivers commands into the SPU's queue (bypasses spu_ls_write128). */
         { int _n; unsigned* _w = spu_ls_watch_list(&_n);
@@ -707,6 +735,7 @@ static inline int mfc_do_transfer(spu_context* spu, uint32_t lsa, uint64_t ea,
                   fflush(stderr);
               }
           } }
+        }
     } else if (mfc_is_put(cmd)) {
         /* PUT: local store -> main memory.
          *
@@ -1072,6 +1101,7 @@ static inline void spu_dma_repeat_log_end(const spu_context* spu, uint32_t ea, u
 
 static inline int mfc_submit(mfc_engine* mfc, spu_context* spu, uint32_t cmd)
 {
+    if (spu_dma_diag()) { /* B4S: armed diagnostics only (spu_dma_diag) */
     /* SPU_CMDHIST=1: every MFC command that reaches the engine, by opcode and
      * SPU image. Catches list DMAs (putl/getl) that never reach
      * mfc_do_transfer's per-element path. */
@@ -1084,12 +1114,14 @@ static inline int mfc_submit(mfc_engine* mfc, spu_context* spu, uint32_t cmd)
                   if (h[c][im]) fprintf(stderr, "   cmd=0x%02X img=%d  %llu%c",
                                         c, im, h[c][im], 10);
           } } }
+    }
     uint32_t lsa  = spu->mfc_lsa;
     uint64_t ea   = ((uint64_t)spu->mfc_eah << 32) | spu->mfc_eal;
     uint32_t size = spu->mfc_size;
     uint32_t tag  = spu->mfc_tag & 0x1F;
     int rc = 0;
 
+    if (spu_dma_diag()) {
     /* SPU_WATCHEA=<hex guest addr>: report every DMA whose destination range
      * covers one word, with the SPU id, its pc and the value the word holds
      * after the transfer.
@@ -1341,6 +1373,7 @@ static inline int mfc_submit(mfc_engine* mfc, spu_context* spu, uint32_t cmd)
               }
           }
       } }
+    }
 
     /* cri build (YDKJ_CRI_CHAIN): when the kernel DMA-loads the TASKSET policy
      * module (libsre guest 0x30023680) to LS 0xA00, switch this SPU's image to 23
@@ -1454,12 +1487,23 @@ static inline int mfc_submit(mfc_engine* mfc, spu_context* spu, uint32_t cmd)
 
     /* Handle sync/barrier commands */
     if (cmd == MFC_BARRIER_CMD || cmd == MFC_EIEIO_CMD || cmd == MFC_SYNC_CMD) {
-        /* For synchronous emulation these are no-ops; all prior DMAs
-         * have already completed. */
+        /* For synchronous emulation every prior DMA has already completed -- in this thread's
+         * program order. B4S: other threads (the RSX walker, the PPU) need it in theirs too:
+         * on arm64 the earlier transfers' stores may otherwise become visible after later
+         * ones, so an SPU that orders "commands, then the word that publishes them" with a
+         * barrier would publish words the reader then sees stale. sync is the full fence. */
+        if (cmd == MFC_SYNC_CMD) __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        else                     __atomic_thread_fence(__ATOMIC_ACQ_REL);
         mfc->tag_completed |= (1u << tag);
         return 0;
     }
+    /* B4S: the fenced and barriered forms (putf/putb/getf/getb and their list forms: low bits
+     * 1 = barrier, 2 = fence) order this transfer after the tag group's earlier ones; on arm64
+     * that is a host fence before it, for the same reason as above. */
+    if ((cmd & 0x03u) && ((cmd & 0xF8u) == 0x20u || (cmd & 0xF8u) == 0x40u))
+        __atomic_thread_fence(__ATOMIC_ACQ_REL);
 
+    if (spu_dma_diag()) {
     /* DMA trace for the cri task (image 22): log each transfer's LS/EA/size so we
      * can see the work-fetch GET (func_000040F0) that precedes the branch-to-0 and
      * whether its source EA holds valid work-queue data. Env SPU_DMATRACE_ALL. */
@@ -1611,6 +1655,7 @@ static inline int mfc_submit(mfc_engine* mfc, spu_context* spu, uint32_t cmd)
                         fd_lo,fd_hi, (fd_hi>=fd_lo)?(fd_hi-fd_lo):0);
         }
     }
+    }
 
     /* Policy-module observation trace: every SPURS PM run's first transfers,
      * always on (policy runs are rare and their DMA pattern is the primary
@@ -1698,6 +1743,7 @@ static inline int mfc_submit(mfc_engine* mfc, spu_context* spu, uint32_t cmd)
           } } }
     }
 
+    if (spu_dma_diag()) {
     /* After a cri-task GET, dump the bytes it just read (the task context) so we
      * can tell if eaContext holds valid SPURS work data or garbage. */
     {
@@ -1711,6 +1757,7 @@ static inline int mfc_submit(mfc_engine* mfc, spu_context* spu, uint32_t cmd)
                 fprintf(stderr, "\n");
             }
         }
+    }
     }
 
     /* Mark tag as completed -- EXCEPT a list parked at a stall-and-notify
@@ -1797,6 +1844,11 @@ static inline void mfc_channel_write(mfc_engine* mfc, spu_context* spu,
         break;
     case MFC_WrTagUpdate:
         spu->mfc_tag_status = mfc_tag_wait(mfc, spu->mfc_tag_mask, value);
+        /* B4S: a tag wait is how an SPU orders "transfers done, then what follows" (the next PUT
+         * that publishes them, a mailbox or event, a GET of what another unit wrote). The
+         * transfers are synchronous here, but on arm64 their stores and loads are only ordered
+         * for other threads by a fence. */
+        __atomic_thread_fence(__ATOMIC_ACQ_REL);
         /* WWS Run-promotion gate probe: after kCommandsExecuted the job manager
          * only calls ChangeLoadToRunJob if `ceq(RdTagStat, tagMask)` holds, i.e.
          * RdTagStat must equal the mask EXACTLY (mask 2 = tag 1 =

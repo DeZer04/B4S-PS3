@@ -1294,6 +1294,26 @@ SPU__SSE_CMP(spu_fcgt,  _mm_cmpgt_epi32, spu__sse_key)
 SPU__SSE_CMP(spu_fcmeq, _mm_cmpeq_epi32, spu__sse_mag)
 SPU__SSE_CMP(spu_fcmgt, _mm_cmpgt_epi32, spu__sse_mag)
 #undef SPU__SSE_CMP
+#elif defined(__ARM_NEON) && !defined(SPU_SCALAR_HELPERS)
+#include <arm_neon.h>
+/* B4S: the SSE2 forms above for arm64, which fell through to the branchy _ref loops (the job
+ * binaries alone hold ~800 fcgt). Same keys: an exponent-0 word is zero, magnitudes order as int32. */
+static inline int32x4_t spu__nv_cmag(u128 a) {
+    const uint32x4_t x = vld1q_u32(a._u32);
+    return vreinterpretq_s32_u32(vbicq_u32(vandq_u32(x, vdupq_n_u32(0x7FFFFFFFu)),
+                                           vceqzq_u32(vandq_u32(x, vdupq_n_u32(0x7F800000u)))));
+}
+static inline int32x4_t spu__nv_ckey(u128 a) {
+    const int32x4_t neg = vshrq_n_s32(vreinterpretq_s32_u32(vld1q_u32(a._u32)), 31);
+    return vsubq_s32(veorq_s32(spu__nv_cmag(a), neg), neg);
+}
+#define SPU__NV_CMP(name, cmp, key) static inline u128 name(u128 a, u128 b) { \
+    u128 out; vst1q_u32(out._u32, cmp(key(a), key(b))); return out; }
+SPU__NV_CMP(spu_fceq,  vceqq_s32, spu__nv_ckey)
+SPU__NV_CMP(spu_fcgt,  vcgtq_s32, spu__nv_ckey)
+SPU__NV_CMP(spu_fcmeq, vceqq_s32, spu__nv_cmag)
+SPU__NV_CMP(spu_fcmgt, vcgtq_s32, spu__nv_cmag)
+#undef SPU__NV_CMP
 #else
 static inline u128 spu_fceq(u128 a, u128 b)  { return spu_fceq_ref(a, b); }
 static inline u128 spu_fcgt(u128 a, u128 b)  { return spu_fcgt_ref(a, b); }
@@ -1875,9 +1895,42 @@ static inline u128 spu_cflts(u128 a, int i8) {
     r = vbicq_u32(r, vceqzq_u32(e));
     u128 out; memcpy(&out, &r, 16); return out;
 }
-static inline u128 spu_cfltu(u128 a, int i8)   { return spu_cfltu_ref(a, i8); }
-static inline u128 spu_csflt(u128 a, int i8)   { return spu_csflt_ref(a, i8); }
-static inline u128 spu_cuflt(u128 a, int i8)   { return spu_cuflt_ref(a, i8); }
+/* B4S: cfltu as cflts above: FCVTZU truncates and saturates like the SPU (a negative lane is 0,
+ * >= 2^32 is 0xFFFFFFFF); exponent 255 is an ordinary huge value (0 if negative, else saturated)
+ * and exponent 0 a zero. Other scales use the reference. */
+static inline u128 spu_cfltu(u128 a, int i8) {
+    const int scale = 173 - (i8 & 0xFF);
+    if (scale < 0 || scale > 127) return spu_cfltu_ref(a, i8);
+    uint32x4_t x; memcpy(&x, &a, 16);
+    const float32x4_t f = vmulq_f32(vreinterpretq_f32_u32(x),
+                                    vreinterpretq_f32_u32(vdupq_n_u32((uint32_t)(scale + 127) << 23)));
+    uint32x4_t r = vcvtq_u32_f32(f);
+    const uint32x4_t e = vandq_u32(vshrq_n_u32(x, 23), vdupq_n_u32(0xFFu));
+    const uint32x4_t sat = vmvnq_u32(vreinterpretq_u32_s32(vshrq_n_s32(vreinterpretq_s32_u32(x), 31)));
+    r = vbslq_u32(vceqq_u32(e, vdupq_n_u32(0xFFu)), sat, r);
+    r = vbicq_u32(r, vceqzq_u32(e));
+    u128 out; memcpy(&out, &r, 16); return out;
+}
+/* B4S: csflt / cuflt (an int converted once per PCM sample in MultiStream's mix) as spu__sf_pack
+ * does them, in integer lanes: normalise by clz, keep 24 bits (truncation), biased exponent
+ * top + e2 + 127 = 3 + i8 - clz, saturate above 255, zero below 1 and for a zero input. */
+static inline uint32x4_t spu__nv_ifl(uint32x4_t sig, uint32x4_t sgn, int i8) {
+    const uint32x4_t lz = vclzq_u32(sig);
+    const uint32x4_t frac = vandq_u32(vshrq_n_u32(vshlq_u32(sig, vreinterpretq_s32_u32(lz)), 8), vdupq_n_u32(0x7FFFFFu));
+    const int32x4_t be = vsubq_s32(vdupq_n_s32(3 + (i8 & 0xFF)), vreinterpretq_s32_u32(lz));
+    uint32x4_t r = vorrq_u32(vorrq_u32(sgn, vshlq_n_u32(vreinterpretq_u32_s32(be), 23)), frac);
+    r = vbslq_u32(vcgtq_s32(be, vdupq_n_s32(255)), vorrq_u32(sgn, vdupq_n_u32(0x7FFFFFFFu)), r);
+    return vbicq_u32(r, vorrq_u32(vcltq_s32(be, vdupq_n_s32(1)), vceqzq_u32(sig)));
+}
+static inline u128 spu_csflt(u128 a, int i8) {
+    const int32x4_t v = vld1q_s32(a._s32);
+    const uint32x4_t r = spu__nv_ifl(vreinterpretq_u32_s32(vabsq_s32(v)),
+                                     vandq_u32(vreinterpretq_u32_s32(v), vdupq_n_u32(0x80000000u)), i8);
+    u128 out; vst1q_u32(out._u32, r); return out;
+}
+static inline u128 spu_cuflt(u128 a, int i8) {
+    u128 out; vst1q_u32(out._u32, spu__nv_ifl(vld1q_u32(a._u32), vdupq_n_u32(0), i8)); return out;
+}
 #else
 static inline u128 spu_fi(u128 a, u128 b)      { return spu_fi_ref(a, b); }
 static inline u128 spu_frest(u128 a)           { return spu_frest_ref(a); }

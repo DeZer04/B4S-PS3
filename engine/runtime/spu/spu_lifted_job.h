@@ -154,17 +154,23 @@ typedef struct spu_run_opts {
     uint32_t group_id;
 } spu_run_opts;
 
-static inline int32_t spu_run_lifted_job_abi(spu_lifted_entry_fn entry,
-                                             uint8_t* local_store,
-                                             uint32_t args_ea,
-                                             int image_id,
-                                             int spurs_task_abi,
-                                             const uint32_t* r3_override,
-                                             const spu_run_opts* opts)
+/* B4S: `inplace` runs the job directly on `local_store` (spu_context_init_ls) instead of on a copy of it in the
+ * context's own ls_store: the store is not copied in or back out. Only for a store nothing else reads while the
+ * job runs -- a SPURS task's or job's private store; a raw/lv2 SPU thread's store keeps the copy semantics. */
+static inline int32_t spu_run_lifted_job_abi_ex(spu_lifted_entry_fn entry,
+                                                uint8_t* local_store,
+                                                uint32_t args_ea,
+                                                int image_id,
+                                                int spurs_task_abi,
+                                                const uint32_t* r3_override,
+                                                const spu_run_opts* opts,
+                                                int inplace)
 {
     if (!entry) return -1;
+    if (!local_store) inplace = 0;
     spu_context ctx;
-    spu_context_init(&ctx, 0);
+    if (inplace) spu_context_init_ls(&ctx, 0, local_store);
+    else         spu_context_init(&ctx, 0);
     { static int s_cl = -1;
       if (s_cl < 0) s_cl = getenv("SPU_CTX_LOG") ? 1 : 0;
       if (s_cl) { fprintf(stderr, "[spu-ctx] new job context %p image=%d\n",
@@ -193,7 +199,7 @@ static inline int32_t spu_run_lifted_job_abi(spu_lifted_entry_fn entry,
      * this it is 0 from spu_context_init, so the first `r1 -= frame` wraps
      * negative -> garbage stack -> null function pointers -> branch to LS 0. */
     ctx.gpr[1]._u32[0] = SPU_LS_SIZE - 0x10;   /* 0x3FFF0 for a 256KB LS */
-    if (local_store) memcpy(ctx.ls, local_store, SPU_LS_SIZE);  /* job's LS in */
+    if (local_store && !inplace) memcpy(ctx.ls, local_store, SPU_LS_SIZE);  /* job's LS in */
     /* A SpursTasksetContext at LS 0x2700 (built by spurs_pm_build_context) writes
      * syscallAddr=0xA70 at STC_SYSCALL_ADDR (0x27C4). That sentinel means "this is
      * a generic SPURS taskset task" (LBP's audio SPEEX/MultiStream tasks) -- flOw
@@ -339,8 +345,20 @@ static inline int32_t spu_run_lifted_job_abi(spu_lifted_entry_fn entry,
     spu_mfc_release(&ctx);
     spu_coh_unregister(&ctx);
     spu_mfc_release(&ctx);   /* or its MFC slot leaks and later SPUs share one engine */
-    if (local_store) memcpy(local_store, ctx.ls, SPU_LS_SIZE);  /* LS back out */
+    if (local_store && !inplace) memcpy(local_store, ctx.ls, SPU_LS_SIZE);  /* LS back out */
     return 0;
+}
+
+static inline int32_t spu_run_lifted_job_abi(spu_lifted_entry_fn entry,
+                                             uint8_t* local_store,
+                                             uint32_t args_ea,
+                                             int image_id,
+                                             int spurs_task_abi,
+                                             const uint32_t* r3_override,
+                                             const spu_run_opts* opts)
+{
+    return spu_run_lifted_job_abi_ex(entry, local_store, args_ea, image_id, spurs_task_abi,
+                                     r3_override, opts, 0);
 }
 
 static inline int32_t spu_run_lifted_job_img(spu_lifted_entry_fn entry,
