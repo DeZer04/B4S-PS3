@@ -1,0 +1,19 @@
+// B4S PS3 app: Sengoku Basara 4 Sumeragi from the PS3 disc (BLJM61248) through the ps3recomp static recompilation.
+// The native library is built on the build host (port/CMakeLists.txt, -DPORT_ANDROID_APP=ON) and staged into
+// build/native by tools/build_apk.ps1, which app/build.gradle packages.
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+rootProject.name = 'B4SPS3'
+include ':app'

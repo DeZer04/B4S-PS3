@@ -1,0 +1,78 @@
+plugins {
+    id 'com.android.application'
+}
+
+// B4S PS3: Sengoku Basara 4 Sumeragi (PS3, BLJM61248) on the phone through ps3recomp: the game's PPU and SPU code
+// recompiled ahead of time to arm64, the HLE firmware libraries, and the RSX drawn with Vulkan, in one native
+// library (libmain.so) that SDL2's activity runs. No game code or data is in the APK: the player's disc, the
+// decrypted EBOOT.elf and dev_flash are read from /sdcard/PS3 (see AppFiles).
+
+android {
+    namespace 'io.github.dezer04.b4sps3'
+    compileSdk 35
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    defaultConfig {
+        applicationId 'io.github.dezer04.b4sps3'
+        // libmain.so is built against API 30 (the same level as the adb test binary).
+        minSdk 30
+        targetSdk 34
+        versionCode((project.findProperty('b4sVersionCode') ?: '1') as int)
+        versionName(project.findProperty('b4sVersionName') ?: '0.1.0')
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+    }
+
+    // -Pb4sSigning=<file>: a properties file (b4s.keystore, b4s.keystorePassword, b4s.keyAlias) with a release
+    // key, so each build installs over the last. Without it: the debug key.
+    def signingFile = project.findProperty('b4sSigning')
+    signingConfigs {
+        if (signingFile != null) {
+            release {
+                def props = new Properties()
+                file(signingFile).withInputStream { props.load(it) }
+                storeFile file(props['b4s.keystore'])
+                storePassword props['b4s.keystorePassword']
+                keyAlias props['b4s.keyAlias']
+                keyPassword props['b4s.keystorePassword']
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingFile != null ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+
+    lint {
+        // This machine builds offline, without lint's jars.
+        checkReleaseBuilds false
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    sourceSets {
+        main {
+            // Staged by tools/build_apk.ps1: libmain.so and libadrenotools' hooks, and the bundled Turnip driver.
+            jniLibs.srcDirs = ['../build/native/jniLibs']
+            assets.srcDirs = ['../build/native/assets', 'src/main/assets']
+        }
+    }
+
+    packagingOptions {
+        jniLibs {
+            // Extracted at install: libadrenotools loads its hooks from nativeLibraryDir, which only holds the
+            // libraries when they are not mapped from the APK in place.
+            useLegacyPackaging true
+        }
+    }
+}

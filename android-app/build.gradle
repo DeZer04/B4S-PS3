@@ -1,0 +1,5 @@
+// AGP 8.13.1 with Gradle 9.1, as the PS4-base app (B4S-Android) and the sibling ports build on this PC.
+plugins {
+    id 'com.android.application' version '8.13.1' apply false
+}
+layout.buildDirectory = file('build/gradle')

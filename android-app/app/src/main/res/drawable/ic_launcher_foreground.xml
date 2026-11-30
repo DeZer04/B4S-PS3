@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The PS4-base app's mark (a crescent over a bar) on blue, with "3" marks under it: the PS3-base build. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFF5F5F5"
+        android:pathData="M30,44 C38,28 70,28 78,44 C70,36 38,36 30,44 Z" />
+    <path
+        android:fillColor="#FF3B82F6"
+        android:pathData="M34,52 L74,52 L74,58 L34,58 Z" />
+    <path
+        android:fillColor="#FFF5F5F5"
+        android:pathData="M40,64 L48,64 L48,78 L40,78 Z M50,64 L58,64 L58,78 L50,78 Z M60,64 L68,64 L68,78 L60,78 Z" />
+</vector>
