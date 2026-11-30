@@ -616,3 +616,17 @@ s32 sceNpTrophyGetGameProgress(SceNpTrophyContext context,
            context, pct);
     return CELL_OK;
 }
+
+/* B4S: sceNpTrophySetSoundLevel(context, handle, level, options) -- the unlock jingle's volume. There is no
+ * trophy UI to play it, so only the arguments are checked. Sengoku Basara 4 calls it at boot. */
+s32 sceNpTrophySetSoundLevel(SceNpTrophyContext context, SceNpTrophyHandle handle, u32 level, u64 options)
+{
+    (void)handle; (void)options;
+    if (!s_trophy_initialized)
+        return SCE_NP_TROPHY_ERROR_NOT_INITIALIZED;
+    if (context <= 0 || context > SCE_NP_TROPHY_MAX_CONTEXTS || !s_contexts[context].in_use)
+        return SCE_NP_TROPHY_ERROR_INVALID_CONTEXT;
+    if (level > 100)
+        return SCE_NP_TROPHY_ERROR_INVALID_ARGUMENT;
+    return CELL_OK;
+}

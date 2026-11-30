@@ -288,6 +288,26 @@ s32 sceNpManagerGetOnlineId(SceNpOnlineId* onlineId) { return sceNpGetOnlineId(0
 s32 sceNpManagerGetOnlineName(SceNpOnlineName* name) { return sceNpGetOnlineName(0, name); }
 s32 sceNpManagerGetAccountAge(s32* age)              { return sceNpGetAccountAge(0, age); }
 
+/* B4S: sceNpManagerGetCachedInfo(CellSysutilUserId, SceNpManagerCacheParam*): the local user's cached profile.
+ * SceNpManagerCacheParam is { be u32 size; SceNpOnlineId onlineId @0x04; SceNpId npId @0x18;
+ * SceNpOnlineName onlineName @0x3C; SceNpAboutMe aboutMe @0x6C } (0xAC bytes; size is the caller's). Faked
+ * as an unregistered import it returned OK and the title read its own stack back as the profile (Sengoku
+ * Basara 4 calls it at the title screen). Filled by the same getters as the rest, aboutMe left empty. */
+s32 sceNpManagerGetCachedInfo(u32 userId, void* param)
+{
+    (void)userId;
+    if (!s_np_initialized) return SCE_NP_ERROR_NOT_INITIALIZED;
+    const u32 ea = (u32)(uintptr_t)param;
+    if (!ea) return SCE_NP_ERROR_INVALID_ARGUMENT;
+    const u32 size = vm_read32(ea);
+    if (size < 0xAC) return SCE_NP_ERROR_INVALID_ARGUMENT;
+    for (u32 o = 4; o < 0xAC; o++) vm_write8(ea + o, 0);
+    sceNpGetOnlineId(0, (SceNpOnlineId*)(uintptr_t)(ea + 0x04));
+    sceNpGetNpId(0, (SceNpId*)(uintptr_t)(ea + 0x18));
+    sceNpGetOnlineName(0, (SceNpOnlineName*)(uintptr_t)(ea + 0x3C));
+    return CELL_OK;
+}
+
 /* Parental controls: an unrestricted adult account. Unimplemented, these
  * returned OK without writing, and the title read whatever was in its stack. */
 s32 sceNpManagerGetContentRatingFlag(s32* isRestricted, s32* age)

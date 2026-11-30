@@ -355,6 +355,14 @@ s32 cellAdecOpen(const CellAdecType* type, const CellAdecResource* res,
     return (s32)CELL_ADEC_ERROR_BUSY;
 }
 
+/* B4S: cellAdecOpenEx(type, const CellAdecResourceEx*, const CellAdecCb*, handle*). The extended resource only
+ * adds SPURS placement, which a host decoder has no use for. Sengoku Basara 4's movie player opens its ATRAC3plus
+ * decoder this way; unregistered, it was faked OK with the handle left unset. */
+s32 cellAdecOpenEx(const CellAdecType* type, const void* resEx, const CellAdecCb* cb, CellAdecHandle* handle)
+{
+    return cellAdecOpen(type, (const CellAdecResource*)resEx, cb, handle);
+}
+
 s32 cellAdecClose(CellAdecHandle handle)
 {
     printf("[cellAdec] Close(handle=%u)\n", handle);

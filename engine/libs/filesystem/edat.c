@@ -24,6 +24,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#ifdef _WIN32
+#include <windows.h>   /* MoveFileExA: replace the cache in one step */
+#endif
 
 /* ---------------------------------------------------------------------------
  * AES-128
@@ -319,10 +322,15 @@ static const struct { const char* name; uint8_t key[16]; } KLIC_CANDIDATES[] = {
                         0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00 } },  /* PSP Remasters  */
 };
 
-/* Klicensees the guest passed to sceNpDrmIsAvailable[2] (edat_add_klicensee). */
-#define EDAT_GUEST_KLIC_MAX 16
+/* Klicensees the guest passed to sceNpDrmIsAvailable[2] (edat_add_klicensee).
+ * B4S: every DLC file carries its own klicensee. Sengoku Basara 4 has 48 costume .edat files and checks each
+ * before opening it, so 16 slots ran out at the 17th: its key was dropped, cos_pl001_06.edat was opened still
+ * encrypted, and the title reported "Game data is corrupted". 512 slots, and when they are full the oldest key
+ * gives way -- the newest is the one the open that follows it needs. */
+#define EDAT_GUEST_KLIC_MAX 512
 static uint8_t s_guest_klic[EDAT_GUEST_KLIC_MAX][16];
 static int     s_guest_klic_n = 0;
+static int     s_guest_klic_next = 0;   /* slot the next key replaces once the table is full */
 
 void edat_add_klicensee(const uint8_t klic[16])
 {
@@ -330,7 +338,9 @@ void edat_add_klicensee(const uint8_t klic[16])
     for (int i = 0; i < s_guest_klic_n; i++)
         if (memcmp(s_guest_klic[i], klic, 16) == 0) return;
     if (s_guest_klic_n >= EDAT_GUEST_KLIC_MAX) {
-        fprintf(stderr, "[edat] klicensee table full -- ignoring a new key\n");
+        memcpy(s_guest_klic[s_guest_klic_next], klic, 16);
+        s_guest_klic_next = (s_guest_klic_next + 1) % EDAT_GUEST_KLIC_MAX;
+        fprintf(stderr, "[edat] klicensee table full -- replaced the oldest key\n");
         return;
     }
     memcpy(s_guest_klic[s_guest_klic_n++], klic, 16);
@@ -677,12 +687,61 @@ const char* edat_resolve(const char* host_path, char* buf, size_t cap)
     }
     if (!enabled || !host_path || !edat_is_npd(host_path)) return host_path;
 
-    if ((size_t)snprintf(buf, cap, "%s.dec", host_path) >= cap) return host_path;
+    /* B4S: the cache lives outside the game's directories -- in PS3_EDAT_CACHE_DIR, else $PS3_HDD1_ROOT/
+     * edat_cache (hdd1 is the console's cache disk) -- named by the source path's hash. Beside the .edat it
+     * showed up in the title's own listing of USRDIR, which a real console never shows it (Sengoku Basara 4
+     * scans USRDIR for its DLC files), and it wrote into data directories this process does not own. With
+     * neither variable set it stays beside the file, as before. */
+    { static char s_dir[1024]; static int s_init;
+      if (!s_init) {
+          s_init = 1;
+          const char* d = getenv("PS3_EDAT_CACHE_DIR");
+          const char* h = getenv("PS3_HDD1_ROOT");
+          if (d && *d) snprintf(s_dir, sizeof s_dir, "%s", d);
+          else if (h && *h) snprintf(s_dir, sizeof s_dir, "%s/edat_cache", h);
+          if (s_dir[0]) {
+#ifdef _WIN32
+              CreateDirectoryA(s_dir, NULL);
+#else
+              mkdir(s_dir, 0755);
+#endif
+          }
+      }
+      if (s_dir[0]) {
+          unsigned long long fnv = 1469598103934665603ULL;
+          for (const char* p = host_path; *p; p++) { fnv ^= (unsigned char)*p; fnv *= 1099511628211ULL; }
+          const char* base = strrchr(host_path, '/');
+          const char* base2 = strrchr(host_path, '\\');
+          if (base2 > base) base = base2;
+          base = base ? base + 1 : host_path;
+          if ((size_t)snprintf(buf, cap, "%s/%s.%016llx.dec", s_dir, base, fnv) >= cap) return host_path;
+      } else if ((size_t)snprintf(buf, cap, "%s.dec", host_path) >= cap) return host_path;
+    }
 
+    /* B4S: the cache is valid only at the plaintext size the NPD header records (be u64 at 0x88). A newer
+     * mtime alone accepted a half-written cache -- left by a run stopped mid-decrypt, or still being written
+     * by another thread that opened the same file first -- and Sengoku Basara 4 then read a 1.5 MB stub of a
+     * 9.8 MB costume archive and reported "Game data is corrupted". */
+    unsigned long long plain = 0;
+    { FILE* f = fopen(host_path, "rb"); unsigned char h[0x90];
+      if (f) { if (fread(h, 1, sizeof h, f) == sizeof h)
+                   for (int i = 0x88; i < 0x90; i++) plain = (plain << 8) | h[i];
+               fclose(f); } }
     struct stat ss, ds;
-    if (stat(host_path, &ss) == 0 && stat(buf, &ds) == 0 && ds.st_mtime >= ss.st_mtime)
+    if (stat(host_path, &ss) == 0 && stat(buf, &ds) == 0 && ds.st_mtime >= ss.st_mtime &&
+        (!plain || (unsigned long long)ds.st_size == plain))
         return buf;                                    /* cache still valid */
 
-    if (edat_decrypt_file(host_path, buf) != 0) return host_path;
+    /* Decrypt beside it and move it into place in one step, so no reader ever sees it partly written. */
+    char tmp[1200];
+    static volatile long s_seq;
+    if ((size_t)snprintf(tmp, sizeof tmp, "%s.tmp%ld", buf, __atomic_add_fetch(&s_seq, 1, __ATOMIC_RELAXED)) >= sizeof tmp)
+        return host_path;
+    if (edat_decrypt_file(host_path, tmp) != 0) return host_path;
+#ifdef _WIN32
+    if (!MoveFileExA(tmp, buf, MOVEFILE_REPLACE_EXISTING)) { remove(tmp); return host_path; }
+#else
+    if (rename(tmp, buf) != 0) { remove(tmp); return host_path; }
+#endif
     return buf;
 }

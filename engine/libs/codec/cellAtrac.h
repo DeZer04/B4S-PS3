@@ -32,6 +32,12 @@ extern "C" {
 #define CELL_ATRAC_ERROR_ILLEGAL_SAMPLE        0x80610371
 
 #define CELL_ATRAC_ALLDATA_IS_ON_MEMORY  (-1)
+/* B4S: streaming. */
+#define CELL_ATRAC_ERROR_NODATA_IN_BUFFER        0x80610332
+#define CELL_ATRAC_ERROR_ADD_DATA_IS_TOO_BIG     0x80610342
+#define CELL_ATRAC_ERROR_SECOND_BUFFER_NOT_NEEDED 0x80610352
+#define CELL_ATRAC_NONLOOP_STREAM_DATA_IS_ON_MEMORY (-2)
+#define CELL_ATRAC_LOOP_STREAM_DATA_IS_ON_MEMORY    (-3)
 
 s32 cellAtracSetDataAndGetMemSize(u32 pHandle, u32 pucBufferAddr, u32 uiReadByte,
                                   u32 uiBufferByte, u32 puiWorkMemByte);

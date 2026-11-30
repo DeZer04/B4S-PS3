@@ -14,18 +14,32 @@
 /* ---------------------------------------------------------------------------
  * PAMF file header layout (big-endian on disc)
  *
+ * B4S: this replaces a made-up layout (byte offsets at 0x08, a stream count at
+ * 0x14, 24-byte descriptors with stream types 1..6). Real PAMF files -- checked
+ * against Sengoku Basara 4's movie/op_01.pam -- read as follows, and with the
+ * old layout every movie came back as "0 streams, dataOffset=0x1" and the
+ * title's movie threads gave up.
+ *
  * Offset  Size  Description
  * 0x00    4     Magic "PAMF"
- * 0x04    4     Version (typically 0x00040100)
- * 0x08    4     Data offset (header size / start of mux data)
- * 0x0C    4     Data size
- * 0x10    4     Stream descriptor table offset
- * 0x14    2     Number of streams
- * 0x18    4     Presentation start time (90kHz ticks)
- * 0x1C    4     Presentation end time (90kHz ticks)
- * 0x20    4     Mux rate (bytes/sec)
- * 0x24    4     EP table offset
- * 0x28    4     EP count
+ * 0x04    4     Version, ASCII ("0040" / "0041")
+ * 0x08    4     Data offset, in 2048-byte units (the header size)
+ * 0x0C    4     Data size, in 2048-byte units
+ * 0x50    4     Table size
+ * 0x56    2+4   Presentation start time, 33-bit PTS (high 16 / low 32)
+ * 0x5C    2+4   Presentation end time
+ * 0x62    4     Mux rate bound (max)
+ * 0x66    4     Mux rate (min)
+ * 0x6D    1     Number of streams
+ * 0x88    0x30  Stream headers, one per stream:
+ *                 +0x00 stream (codec) type: 0x1B AVC, 0x02 M2V, 0xDC ATRAC3plus,
+ *                       0x80 LPCM, 0x81 AC3, 0xDD user data
+ *                 +0x04 PES stream id major (0xE0+n video, 0xBD private)
+ *                 +0x05 PES stream id minor
+ *                 +0x08 EP table offset (from the file start), +0x0C EP count
+ *                 +0x10 codec-specific information (0x20 bytes)
+ * EP entries are 12 bytes: be16 index/reference-picture word, be16 PTS high,
+ * be32 PTS low, be32 offset in 2048-byte units from the start of the data.
  *
  * We access these via raw byte offsets rather than a packed struct to
  * avoid alignment/padding issues across compilers.
@@ -35,27 +49,26 @@
 #define PAMF_OFF_VERSION          0x04
 #define PAMF_OFF_DATA_OFFSET      0x08
 #define PAMF_OFF_DATA_SIZE        0x0C
-#define PAMF_OFF_STREAM_TABLE     0x10
-#define PAMF_OFF_NUM_STREAMS      0x14
-#define PAMF_OFF_PRESENT_START    0x18
-#define PAMF_OFF_PRESENT_END      0x1C
-#define PAMF_OFF_MUX_RATE         0x20
-#define PAMF_OFF_EP_OFFSET        0x24
-#define PAMF_OFF_EP_COUNT         0x28
+#define PAMF_OFF_START_PTS        0x56
+#define PAMF_OFF_END_PTS          0x5C
+#define PAMF_OFF_MUX_RATE_MAX     0x62
+#define PAMF_OFF_NUM_STREAMS      0x6D
+#define PAMF_OFF_STREAM_TABLE     0x88
 
-/* Minimum valid header size (enough to read all fields above) */
-#define PAMF_MIN_HEADER_SIZE      0x2C
+/* Size the header must have to hold the stream table's start */
+#define PAMF_MIN_HEADER_SIZE      PAMF_OFF_STREAM_TABLE
 
-/* Stream descriptor size (fixed 24 bytes per descriptor) */
-#define PAMF_STREAM_DESC_SIZE     24
+/* Stream header size (0x30 bytes per stream) */
+#define PAMF_STREAM_DESC_SIZE     0x30
+#define PAMF_EP_ENTRY_SIZE        12
 
-/* Raw stream type values in the PAMF file (different from SDK constants!) */
-#define PAMF_RAW_TYPE_AVC         1
-#define PAMF_RAW_TYPE_M2V         2
-#define PAMF_RAW_TYPE_ATRAC3PLUS  3
-#define PAMF_RAW_TYPE_AC3         4
-#define PAMF_RAW_TYPE_LPCM        5
-#define PAMF_RAW_TYPE_USERDATA    6
+/* Stream (codec) type values in the PAMF file (different from SDK constants!) */
+#define PAMF_RAW_TYPE_AVC         0x1B
+#define PAMF_RAW_TYPE_M2V         0x02
+#define PAMF_RAW_TYPE_ATRAC3PLUS  0xDC
+#define PAMF_RAW_TYPE_LPCM        0x80
+#define PAMF_RAW_TYPE_AC3         0x81
+#define PAMF_RAW_TYPE_USERDATA    0xDD
 
 /* ---------------------------------------------------------------------------
  * Endian helpers (PAMF is big-endian)
@@ -66,16 +79,16 @@ static u32 be32(const void* p)
     return ((u32)b[0] << 24) | ((u32)b[1] << 16) | ((u32)b[2] << 8) | b[3];
 }
 
-static u64 be64(const void* p)
-{
-    const u8* b = (const u8*)p;
-    return ((u64)be32(b) << 32) | be32(b + 4);
-}
-
 static u16 be16(const void* p)
 {
     const u8* b = (const u8*)p;
     return ((u16)b[0] << 8) | b[1];
+}
+
+/* 33-bit PTS stored as be16 high + be32 low, returned as CellCodecTimeStamp (upper, lower) packed in a u64. */
+static u64 pamf_pts(const u8* p)
+{
+    return ((u64)be16(p) << 32) | be32(p + 2);
 }
 
 /* ---------------------------------------------------------------------------
@@ -147,7 +160,55 @@ static CellPamfReader* pamf_get(CellPamfReader* guest_ea)
     return NULL;
 }
 
-/* --------------------------------------------------------------------------- 
+/* B4S: a guest PAMF header, checked: magic, and the 0x88 bytes before the stream table. NULL if not one. */
+static const u8* pamf_header(u32 ea)
+{
+    if (!ea)
+        return NULL;
+    const u8* base = GUEST_PTR((void*)(uintptr_t)ea, const u8*);
+    return be32(base + PAMF_OFF_MAGIC) == CELL_PAMF_MAGIC ? base : NULL;
+}
+
+/* ---------------------------------------------------------------------------
+ * Header queries without a reader
+ * -----------------------------------------------------------------------*/
+
+/* B4S: cellPamfGetHeaderSize(pAddr, fileSize, u64* pSize) and ...2(pAddr, fileSize, attribute, pSize): the
+ * header ends where the data starts, at the data offset (2048-byte units). Faked as unregistered imports they
+ * returned OK with *pSize untouched, and the title read the header back short. */
+s32 cellPamfGetHeaderSize(void* pAddr, u64 fileSize, u64* pSize)
+{
+    (void)fileSize;
+    const u8* base = pamf_header((u32)(uintptr_t)pAddr);
+    if (!base || !pSize)
+        return (s32)(base ? CELL_PAMF_ERROR_INVALID_ARG : CELL_PAMF_ERROR_INVALID_HEADER);
+    vm_write64((u32)(uintptr_t)pSize, (u64)be32(base + PAMF_OFF_DATA_OFFSET) << 11);
+    return CELL_OK;
+}
+
+s32 cellPamfGetHeaderSize2(void* pAddr, u64 fileSize, u32 attribute, u64* pSize)
+{
+    (void)attribute;
+    return cellPamfGetHeaderSize(pAddr, fileSize, pSize);
+}
+
+/* B4S: cellPamfGetStreamOffsetAndSize(pAddr, fileSize, u64* pOffset, u64* pSize): where the multiplexed data
+ * starts and how long it is, both in bytes. op_01.pam: offset 0x800, size 0x1F565 * 2048 = the file less its
+ * header. */
+s32 cellPamfGetStreamOffsetAndSize(void* pAddr, u64 fileSize, u64* pOffset, u64* pSize)
+{
+    (void)fileSize;
+    const u8* base = pamf_header((u32)(uintptr_t)pAddr);
+    if (!base)
+        return (s32)CELL_PAMF_ERROR_INVALID_HEADER;
+    if (!pOffset || !pSize)
+        return (s32)CELL_PAMF_ERROR_INVALID_ARG;
+    vm_write64((u32)(uintptr_t)pOffset, (u64)be32(base + PAMF_OFF_DATA_OFFSET) << 11);
+    vm_write64((u32)(uintptr_t)pSize, (u64)be32(base + PAMF_OFF_DATA_SIZE) << 11);
+    return CELL_OK;
+}
+
+/* ---------------------------------------------------------------------------
  * Reader lifecycle
  * -----------------------------------------------------------------------*/
 
@@ -159,44 +220,35 @@ s32 cellPamfReaderInitialize(CellPamfReader* reader, void* pamfAddr,
 
     printf("[cellPamf] ReaderInitialize(addr=%p, size=%u)\n", pamfAddr, pamfSize);
 
-    if (!reader || !pamfAddr || pamfSize < PAMF_MIN_HEADER_SIZE)
+    /* A size of 0 means the caller does not know it; anything else must hold the header. */
+    if (!reader || !pamfAddr || (pamfSize && pamfSize < PAMF_MIN_HEADER_SIZE))
         return (s32)CELL_PAMF_ERROR_INVALID_ARG;
 
-    pamfAddr = GUEST_PTR(pamfAddr, void*);
-    const u8* base = (const u8*)pamfAddr;
-
-    /* Verify magic */
-    u32 magic = be32(base + PAMF_OFF_MAGIC);
-    if (magic != CELL_PAMF_MAGIC) {
-        printf("[cellPamf] Invalid PAMF magic: 0x%08X\n", magic);
+    const u8* base = pamf_header((u32)(uintptr_t)pamfAddr);
+    if (!base) {
+        printf("[cellPamf] Invalid PAMF magic\n");
         return (s32)CELL_PAMF_ERROR_INVALID_HEADER;
     }
 
-    reader->pamfAddr = pamfAddr;
+    reader->pamfAddr = (void*)base;
     reader->pamfSize = pamfSize;
-    reader->dataOffset = be32(base + PAMF_OFF_DATA_OFFSET);
-    reader->dataSize = be32(base + PAMF_OFF_DATA_SIZE);
-    reader->streamTableOffset = be32(base + PAMF_OFF_STREAM_TABLE);
-    reader->numStreams = (u8)be16(base + PAMF_OFF_NUM_STREAMS);
+    reader->dataOffset = be32(base + PAMF_OFF_DATA_OFFSET) << 11;
+    reader->dataSize = be32(base + PAMF_OFF_DATA_SIZE) << 11;
+    reader->streamTableOffset = PAMF_OFF_STREAM_TABLE;
+    reader->numStreams = base[PAMF_OFF_NUM_STREAMS];
     reader->currentStream = 0;
     reader->currentEP = 0;
 
-    u32 muxRate = be32(base + PAMF_OFF_MUX_RATE);
-
-    printf("[cellPamf] PAMF v%08X: %u streams, dataOffset=0x%X, dataSize=%u, "
-           "streamTableOff=0x%X, muxRate=%u\n",
-           be32(base + PAMF_OFF_VERSION),
+    printf("[cellPamf] PAMF %.4s: %u streams, dataOffset=0x%X, dataSize=%u, muxRate=%u\n",
+           (const char*)(base + PAMF_OFF_VERSION),
            reader->numStreams, reader->dataOffset, reader->dataSize,
-           reader->streamTableOffset, muxRate);
+           be32(base + PAMF_OFF_MUX_RATE_MAX));
 
-    /* Log each stream descriptor */
+    /* Log each stream header */
     for (u32 i = 0; i < reader->numStreams; i++) {
         const u8* desc = base + reader->streamTableOffset + i * PAMF_STREAM_DESC_SIZE;
-        u8 rawType = desc[0];
-        u8 channel = desc[1];
-        s32 sdkType = raw_type_to_sdk(rawType);
-        printf("[cellPamf]   stream[%u]: rawType=%u (sdk=%d) channel=%u\n",
-               i, rawType, sdkType, channel);
+        printf("[cellPamf]   stream[%u]: type=0x%02X (sdk=%d) id=%02X/%02X eps=%u\n",
+               i, desc[0], raw_type_to_sdk(desc[0]), desc[4], desc[5], be32(desc + 0x0C));
     }
 
     return CELL_OK;
@@ -209,7 +261,7 @@ s32 cellPamfReaderGetPresentationStartTime(CellPamfReader* reader, u64* startTim
         return (s32)CELL_PAMF_ERROR_INVALID_ARG;
 
     const u8* base = (const u8*)reader->pamfAddr;
-    vm_write64((u32)(uintptr_t)startTime, (u64)be32(base + PAMF_OFF_PRESENT_START));
+    vm_write64((u32)(uintptr_t)startTime, pamf_pts(base + PAMF_OFF_START_PTS));
     return CELL_OK;
 }
 
@@ -220,7 +272,7 @@ s32 cellPamfReaderGetPresentationEndTime(CellPamfReader* reader, u64* endTime)
         return (s32)CELL_PAMF_ERROR_INVALID_ARG;
 
     const u8* base = (const u8*)reader->pamfAddr;
-    vm_write64((u32)(uintptr_t)endTime, (u64)be32(base + PAMF_OFF_PRESENT_END));
+    vm_write64((u32)(uintptr_t)endTime, pamf_pts(base + PAMF_OFF_END_PTS));
     return CELL_OK;
 }
 
@@ -231,7 +283,7 @@ u32 cellPamfReaderGetMuxRateBound(CellPamfReader* reader)
         return 0;
 
     const u8* base = (const u8*)reader->pamfAddr;
-    return be32(base + PAMF_OFF_MUX_RATE);
+    return be32(base + PAMF_OFF_MUX_RATE_MAX);
 }
 
 /* ---------------------------------------------------------------------------
@@ -263,6 +315,14 @@ static s32 get_stream_sdk_type(CellPamfReader* reader, u32 index)
     const u8* desc = get_stream_desc_raw(reader, index);
     if (!desc) return -1;
     return raw_type_to_sdk(desc[0]);
+}
+
+/* B4S: the channel of a stream within its type, from its PES stream id: 0xE0+n for video, the private-stream
+ * sub id's low nibble (minor id) for the rest. */
+static u8 get_stream_channel(const u8* desc)
+{
+    const s32 t = raw_type_to_sdk(desc[0]);
+    return (u8)((t == CELL_PAMF_STREAM_TYPE_AVC || t == CELL_PAMF_STREAM_TYPE_M2V) ? desc[4] & 0x0F : desc[5] & 0x0F);
 }
 
 s32 cellPamfReaderGetNumberOfSpecificStreams(CellPamfReader* reader, u8 streamType)
@@ -319,63 +379,43 @@ s32 cellPamfReaderSetStreamWithIndex(CellPamfReader* reader, u32 streamIndex)
     return CELL_OK;
 }
 
+/* B4S: cellPamfReaderGetStreamTypeAndChannel(reader, u8* pType, u8* pCh): the current stream's SDK type and its
+ * channel. Unregistered, it left both untouched. */
+s32 cellPamfReaderGetStreamTypeAndChannel(CellPamfReader* reader, u8* pType, u8* pCh)
+{
+    reader = pamf_get(reader);
+    if (!reader || !pType)
+        return (s32)CELL_PAMF_ERROR_INVALID_ARG;
+    const u8* desc = get_stream_desc_raw(reader, reader->currentStream);
+    if (!desc)
+        return (s32)CELL_PAMF_ERROR_STREAM_NOT_FOUND;
+    vm_write8((u32)(uintptr_t)pType, (u8)raw_type_to_sdk(desc[0]));
+    if (pCh)
+        vm_write8((u32)(uintptr_t)pCh, get_stream_channel(desc));
+    return CELL_OK;
+}
+
 /* ---------------------------------------------------------------------------
- * Sample rate / channel lookup helpers for audio descriptors
+ * Stream info extraction -- reads codec parameters from the stream header's
+ * codec-specific bytes (+0x10..+0x2F). Written to the guest big-endian at the
+ * SDK struct offsets.
+ *
+ *   M2V: +0x10 profile_and_level_indication; +0x12 bit 7 progressive_sequence,
+ *        bit 6 video_signal_info_flag, low nibble frame_rate_code; +0x13
+ *        aspect_ratio_information; +0x18/+0x1A width/height in 16-pixel units;
+ *        +0x1C/+0x1E horizontal/vertical size values (pixels); +0x24..+0x28
+ *        video_format, full-range flag, colour primaries, transfer, matrix.
+ *        (op_01.pam: 44 00 C4 01 .. 0050 002D 0500 02D0 .. A0 01 01 01 =
+ *        main@high, progressive, 29.97 Hz, square, 1280x720.)
+ *   AVC: same size fields; profile_idc +0x10, level_idc +0x11.
+ *   ATRAC3plus / AC3 / LPCM: +0x12 channel count, +0x13 sampling frequency
+ *        code (1 = 48 kHz), LPCM +0x14 bits per sample code (1 = 16, 3 = 24).
+ * ponytail: AVC and LPCM have no title here to check the bytes against.
  * -----------------------------------------------------------------------*/
 static u32 audio_sample_rate(u8 code)
 {
-    switch (code) {
-    case 1: return 44100;
-    case 2: return 48000;
-    default: return 48000;
-    }
+    return code == 2 ? 44100u : 48000u;
 }
-
-static u8 audio_channels(u8 code)
-{
-    switch (code) {
-    case 1: return 1;
-    case 2: return 2;
-    case 6: return 6;
-    case 8: return 8;
-    default: return 2;
-    }
-}
-
-static u8 lpcm_bits(u8 code)
-{
-    switch (code) {
-    case 1: return 16;
-    case 2: return 24;
-    default: return 16;
-    }
-}
-
-/* ---------------------------------------------------------------------------
- * Stream info extraction — reads real codec parameters from descriptors
- *
- * Stream descriptor layout (24 bytes, big-endian):
- *   Byte  0:    stream type (raw: 1=AVC, 2=M2V, 3=ATRAC3+, 4=AC3, 5=LPCM)
- *   Byte  1:    channel index
- *   For AVC (type 1):
- *     Byte  2:  profileIdc (66=baseline, 77=main, 100=high)
- *     Byte  3:  levelIdc
- *     Byte  4:  frameMbsOnlyFlag (bit 7), videoSignalInfoFlag (bit 6)
- *     Byte  5:  frameRateCode (upper nibble), aspectRatioIdc (lower nibble)
- *     Bytes 6-7:   sarWidth  (be16)
- *     Bytes 8-9:   sarHeight (be16)
- *     Bytes 14-15:  horizontalSize (be16)
- *     Bytes 16-17:  verticalSize   (be16)
- *     Bytes 18-19:  frameCropLeft/Right
- *     Bytes 20-21:  frameCropTop/Bottom
- *   For ATRAC3+ (type 3) / AC3 (type 4):
- *     Byte 10:  channel configuration
- *     Byte 12:  sample rate code
- *   For LPCM (type 5):
- *     Byte 10:  channel configuration
- *     Byte 11:  bits-per-sample code
- *     Byte 12:  sample rate code
- * -----------------------------------------------------------------------*/
 
 s32 cellPamfReaderGetStreamInfo(CellPamfReader* reader, void* info, u32 infoSize)
 {
@@ -383,81 +423,66 @@ s32 cellPamfReaderGetStreamInfo(CellPamfReader* reader, void* info, u32 infoSize
     if (!reader || !info)
         return (s32)CELL_PAMF_ERROR_INVALID_ARG;
 
-    info = GUEST_PTR(info, void*);
-    /* ponytail: the CellPamf*Info structs below are filled host-endian.
-     * Their u8 fields are already right; the u16/u32 ones (horizontalSize,
-     * samplingFreq, ...) still need a swap if a title ever reads them. */
+    const u32 ea = (u32)(uintptr_t)info;
     const u8* desc = get_stream_desc_raw(reader, reader->currentStream);
     if (!desc)
         return (s32)CELL_PAMF_ERROR_STREAM_NOT_FOUND;
+    const u8* c = desc + 0x10;
 
-    s32 sdkType = raw_type_to_sdk(desc[0]);
+    switch (raw_type_to_sdk(desc[0])) {
+    case CELL_PAMF_STREAM_TYPE_M2V:
+        /* CellPamfM2vInfo (0x18): profileAndLevelIndication, progressiveSequence, videoSignalInfoFlag,
+         * frameRateInfo, aspectRatioIdc @0-4; be16 sarWidth/sarHeight @6/8; horizontalSize/verticalSize @0xA/0xC;
+         * horizontalSizeValue/verticalSizeValue @0xE/0x10; videoFormat, videoFullRangeFlag, colourPrimaries,
+         * transferCharacteristics, matrixCoefficients @0x12-0x16. */
+        if (infoSize < 0x18)
+            return (s32)CELL_PAMF_ERROR_INVALID_ARG;
+        for (u32 o = 0; o < 0x18; o++) vm_write8(ea + o, 0);
+        vm_write8(ea + 0x00, c[0x00]);
+        vm_write8(ea + 0x01, (u8)(c[0x02] >> 7));
+        vm_write8(ea + 0x02, (u8)((c[0x02] >> 6) & 1));
+        vm_write8(ea + 0x03, (u8)(c[0x02] & 0x0F));
+        vm_write8(ea + 0x04, c[0x03]);
+        vm_write16(ea + 0x06, 1);
+        vm_write16(ea + 0x08, 1);
+        vm_write16(ea + 0x0A, (u16)(be16(c + 0x08) * 16));
+        vm_write16(ea + 0x0C, (u16)(be16(c + 0x0A) * 16));
+        vm_write16(ea + 0x0E, be16(c + 0x0C));
+        vm_write16(ea + 0x10, be16(c + 0x0E));
+        for (u32 o = 0; o < 5; o++) vm_write8(ea + 0x12 + o, c[0x14 + o]);
+        printf("[cellPamf] M2V info: pl=0x%02X %ux%u frameRate=%u aspect=%u\n",
+               c[0], be16(c + 0x0C), be16(c + 0x0E), c[2] & 0x0F, c[3]);
+        break;
 
-    switch (sdkType) {
     case CELL_PAMF_STREAM_TYPE_AVC:
-        if (infoSize >= sizeof(CellPamfAvcInfo)) {
-            CellPamfAvcInfo* avc = (CellPamfAvcInfo*)info;
-            memset(avc, 0, sizeof(*avc));
-            avc->profileIdc            = desc[2];
-            avc->levelIdc              = desc[3];
-            avc->frameMbsOnlyFlag      = (desc[4] >> 7) & 1;
-            avc->videoSignalInfoFlag   = (desc[4] >> 6) & 1;
-            avc->frameRateCode         = (desc[5] >> 4) & 0x0F;
-            avc->aspectRatioIdc        = desc[5] & 0x0F;
-            avc->sarWidth              = be16(desc + 6);
-            avc->sarHeight             = be16(desc + 8);
-            avc->horizontalSize        = be16(desc + 14);
-            avc->verticalSize          = be16(desc + 16);
-            avc->frameCropLeftOffset   = desc[18];
-            avc->frameCropRightOffset  = desc[19];
-            avc->frameCropTopOffset    = desc[20];
-            avc->frameCropBottomOffset = desc[21];
-
-            printf("[cellPamf] AVC info: profile=%u level=%u %ux%u "
-                   "frameRate=%u aspect=%u\n",
-                   avc->profileIdc, avc->levelIdc,
-                   avc->horizontalSize, avc->verticalSize,
-                   avc->frameRateCode, avc->aspectRatioIdc);
-        }
+        /* CellPamfAvcInfo: profileIdc, levelIdc @0/1, ...; be16 horizontalSize/verticalSize @0xA/0xC as in M2V. */
+        if (infoSize < 0x18)
+            return (s32)CELL_PAMF_ERROR_INVALID_ARG;
+        for (u32 o = 0; o < 0x18; o++) vm_write8(ea + o, 0);
+        vm_write8(ea + 0x00, c[0x00]);
+        vm_write8(ea + 0x01, c[0x01]);
+        vm_write16(ea + 0x0A, be16(c + 0x0C));
+        vm_write16(ea + 0x0C, be16(c + 0x0E));
+        printf("[cellPamf] AVC info: profile=%u level=%u %ux%u\n", c[0], c[1], be16(c + 0x0C), be16(c + 0x0E));
         break;
 
     case CELL_PAMF_STREAM_TYPE_ATRAC3PLUS:
-        if (infoSize >= sizeof(CellPamfAtrac3plusInfo)) {
-            CellPamfAtrac3plusInfo* at3 = (CellPamfAtrac3plusInfo*)info;
-            memset(at3, 0, sizeof(*at3));
-            at3->numberOfChannels  = audio_channels(desc[10]);
-            at3->samplingFrequency = audio_sample_rate(desc[12]);
-
-            printf("[cellPamf] ATRAC3+ info: %u ch, %u Hz\n",
-                   at3->numberOfChannels, at3->samplingFrequency);
-        }
-        break;
-
-    case CELL_PAMF_STREAM_TYPE_PAMF_LPCM:
-        if (infoSize >= sizeof(CellPamfLpcmInfo)) {
-            CellPamfLpcmInfo* lpcm = (CellPamfLpcmInfo*)info;
-            memset(lpcm, 0, sizeof(*lpcm));
-            lpcm->numberOfChannels  = audio_channels(desc[10]);
-            lpcm->bitsPerSample     = lpcm_bits(desc[11]);
-            lpcm->samplingFrequency = audio_sample_rate(desc[12]);
-
-            printf("[cellPamf] LPCM info: %u ch, %u Hz, %u bits\n",
-                   lpcm->numberOfChannels, lpcm->samplingFrequency,
-                   lpcm->bitsPerSample);
-        }
-        break;
-
     case CELL_PAMF_STREAM_TYPE_AC3:
-        if (infoSize >= sizeof(CellPamfAc3Info)) {
-            CellPamfAc3Info* ac3 = (CellPamfAc3Info*)info;
-            memset(ac3, 0, sizeof(*ac3));
-            ac3->numberOfChannels  = audio_channels(desc[10]);
-            ac3->samplingFrequency = audio_sample_rate(desc[12]);
-
-            printf("[cellPamf] AC3 info: %u ch, %u Hz\n",
-                   ac3->numberOfChannels, ac3->samplingFrequency);
-        }
+    case CELL_PAMF_STREAM_TYPE_PAMF_LPCM: {
+        /* CellPamfAtrac3plusInfo / CellPamfAc3Info: be32 samplingFrequency, u8 numberOfChannels (8 bytes);
+         * CellPamfLpcmInfo adds be16 bitsPerSample @6. */
+        if (infoSize < 8)
+            return (s32)CELL_PAMF_ERROR_INVALID_ARG;
+        const u32 freq = audio_sample_rate(c[0x03]);
+        const u8 ch = c[0x02] ? c[0x02] : 2;
+        vm_write32(ea + 0, freq);
+        vm_write32(ea + 4, 0);
+        vm_write8(ea + 4, ch);
+        if (raw_type_to_sdk(desc[0]) == CELL_PAMF_STREAM_TYPE_PAMF_LPCM)
+            vm_write16(ea + 6, c[0x04] == 3 ? 24 : 16);
+        printf("[cellPamf] audio info: type 0x%02X, %u ch, %u Hz\n", desc[0], ch, freq);
         break;
+    }
 
     default:
         return (s32)CELL_PAMF_ERROR_NOT_AVAILABLE;
@@ -475,22 +500,36 @@ s32 cellPamfReaderGetStreamIndex(CellPamfReader* reader)
     return reader->currentStream;
 }
 
+/* B4S: cellPamfStreamTypeToEsFilterId(type, ch, CellCodecEsFilterId*): the PES stream id a stream of this type
+ * and channel is multiplexed under, as four be32 words (major, minor, supplementalInfo1, supplementalInfo2).
+ * Video is 0xE0+ch; the rest are private stream 1 (0xBD) told apart by sub id: ATRAC3plus 0x00+ch, user data
+ * 0x20+ch, AC3 0x30+ch, LPCM 0x40+ch. It wrote two bytes before, so the dmux saw zeros past them. */
 s32 cellPamfStreamTypeToEsFilterId(u8 streamType, u8 streamIndex,
                                      void* esFilterId)
 {
-    (void)streamType; (void)streamIndex;
-    if (!esFilterId)
+    if (!esFilterId || streamIndex >= 16)
         return (s32)CELL_PAMF_ERROR_INVALID_ARG;
 
-    /* Set filter ID bytes (type + index) */
-    u8* id = (u8*)esFilterId;
-    id[0] = streamType;
-    id[1] = streamIndex;
+    u32 major = 0xBD, sub;
+    switch (streamType) {
+    case CELL_PAMF_STREAM_TYPE_AVC:
+    case CELL_PAMF_STREAM_TYPE_M2V:        major = 0xE0u + streamIndex; sub = 0; break;
+    case CELL_PAMF_STREAM_TYPE_ATRAC3PLUS: sub = 0x00u + streamIndex; break;
+    case CELL_PAMF_STREAM_TYPE_USER_DATA:  sub = 0x20u + streamIndex; break;
+    case CELL_PAMF_STREAM_TYPE_AC3:        sub = 0x30u + streamIndex; break;
+    case CELL_PAMF_STREAM_TYPE_PAMF_LPCM:  sub = 0x40u + streamIndex; break;
+    default: return (s32)CELL_PAMF_ERROR_INVALID_ARG;
+    }
+    const u32 ea = (u32)(uintptr_t)esFilterId;
+    vm_write32(ea + 0x0, major);
+    vm_write32(ea + 0x4, 0);
+    vm_write32(ea + 0x8, sub);
+    vm_write32(ea + 0xC, 0);
     return CELL_OK;
 }
 
 /* ---------------------------------------------------------------------------
- * Entry point navigation
+ * Entry point navigation (per stream; video streams carry the EP table)
  * -----------------------------------------------------------------------*/
 
 s32 cellPamfReaderGetNumberOfEp(CellPamfReader* reader, s32* numEp)
@@ -499,11 +538,12 @@ s32 cellPamfReaderGetNumberOfEp(CellPamfReader* reader, s32* numEp)
     if (!reader || !numEp)
         return (s32)CELL_PAMF_ERROR_INVALID_ARG;
 
-    const u8* base = (const u8*)reader->pamfAddr;
-    vm_write32((u32)(uintptr_t)numEp, be32(base + PAMF_OFF_EP_COUNT));
+    const u8* desc = get_stream_desc_raw(reader, reader->currentStream);
+    vm_write32((u32)(uintptr_t)numEp, desc ? be32(desc + 0x0C) : 0);
     return CELL_OK;
 }
 
+/* CellPamfEp: be32 indexN, be32 nThRefPictureOffset, CellCodecTimeStamp pts (be32 upper, lower), be64 rpnOffset. */
 s32 cellPamfReaderGetEp(CellPamfReader* reader, u32 epIndex, CellPamfEp* ep)
 {
     reader = pamf_get(reader);
@@ -511,14 +551,17 @@ s32 cellPamfReaderGetEp(CellPamfReader* reader, u32 epIndex, CellPamfEp* ep)
         return (s32)CELL_PAMF_ERROR_INVALID_ARG;
 
     const u8* base = (const u8*)reader->pamfAddr;
-    u32 epCount = be32(base + PAMF_OFF_EP_COUNT);
-    if (epIndex >= epCount)
+    const u8* desc = get_stream_desc_raw(reader, reader->currentStream);
+    if (!desc || epIndex >= be32(desc + 0x0C))
         return (s32)CELL_PAMF_ERROR_EP_NOT_FOUND;
 
-    /* EP table entries are at epOffset, each 8 bytes (pts + offset) */
-    u32 epTableOff = be32(base + PAMF_OFF_EP_OFFSET);
-    const u8* epData = base + epTableOff + epIndex * 8;
-    vm_write32((u32)(uintptr_t)ep + 0, be32(epData));
-    vm_write32((u32)(uintptr_t)ep + 4, be32(epData + 4));
+    const u8* e = base + be32(desc + 0x08) + epIndex * PAMF_EP_ENTRY_SIZE;
+    const u16 v0 = be16(e);
+    const u32 ea = (u32)(uintptr_t)ep;
+    vm_write32(ea + 0x00, (u32)(v0 >> 14) + 1);
+    vm_write32(ea + 0x04, ((u32)(v0 & 0x1FFF) << 11) + 0x800);
+    vm_write32(ea + 0x08, be16(e + 2));
+    vm_write32(ea + 0x0C, be32(e + 4));
+    vm_write64(ea + 0x10, (u64)be32(e + 8) << 11);
     return CELL_OK;
 }

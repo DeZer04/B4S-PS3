@@ -95,26 +95,27 @@ typedef struct CellDmuxAuInfoEx {
     u32 auSpecificInfo;
 } CellDmuxAuInfoEx;
 
-/* Callback types */
-typedef u32 (*CellDmuxCbMsg)(u32 handle, u32 msgType, u32 msgData, void* cbArg);
-typedef u32 (*CellDmuxCbEsMsg)(u32 handle, u32 esHandle, u32 msgType,
-                                 u32 msgData, void* cbArg);
+/* B4S: the callbacks are GUEST OPDs, reached through g_ps3_guest_caller, never host function pointers:
+ *   CellDmuxCb   { cbMsgFunc, cbArg }:   cbMsgFunc(handle, const CellDmuxMsg*, cbArg)
+ *   CellDmuxEsCb { cbEsMsgFunc, cbArg }: cbEsMsgFunc(handle, esHandle, const CellDmuxEsMsg*, cbArg)
+ * Both structs are passed by pointer. */
 
 /* ---------------------------------------------------------------------------
  * Functions
  * -----------------------------------------------------------------------*/
 
 /* Demuxer lifecycle */
-s32 cellDmuxOpen(const CellDmuxType* type, const CellDmuxResource* res,
-                  CellDmuxCbMsg cbFunc, void* cbArg, CellDmuxHandle* handle);
+s32 cellDmuxQueryAttr(const CellDmuxType* type, void* attr);
+s32 cellDmuxQueryEsAttr(const CellDmuxType* type, const void* esFilterId, const void* esSpecificInfo, void* esAttr);
+s32 cellDmuxOpen(const CellDmuxType* type, const CellDmuxResource* res, const void* cb, CellDmuxHandle* handle);
+s32 cellDmuxOpenEx(const CellDmuxType* type, const void* resEx, const void* cb, CellDmuxHandle* handle);
 s32 cellDmuxClose(CellDmuxHandle handle);
 
 /* ES management */
-s32 cellDmuxEnableEs(CellDmuxHandle handle, const CellDmuxEsFilterId* esFilterId,
-                      const CellDmuxEsResource* esRes,
-                      CellDmuxCbEsMsg esCbFunc, void* esCbArg,
-                      CellDmuxEsHandle* esHandle);
+s32 cellDmuxEnableEs(CellDmuxHandle handle, const void* esFilterId, const CellDmuxEsResource* esRes,
+                     const void* esCb, const void* esSpecificInfo, CellDmuxEsHandle* esHandle);
 s32 cellDmuxDisableEs(CellDmuxEsHandle esHandle);
+s32 cellDmuxResetEs(CellDmuxEsHandle esHandle);
 
 /* Data feeding */
 s32 cellDmuxSetStream(CellDmuxHandle handle, u32 streamAddr, u32 streamSize,
@@ -123,8 +124,10 @@ s32 cellDmuxResetStream(CellDmuxHandle handle);
 s32 cellDmuxResetStreamAndWaitDone(CellDmuxHandle handle);
 
 /* AU retrieval */
-s32 cellDmuxGetAu(CellDmuxEsHandle esHandle, CellDmuxAuInfo** auInfo, u32* auInfoNum);
-s32 cellDmuxPeekAu(CellDmuxEsHandle esHandle, CellDmuxAuInfo** auInfo, u32* auInfoNum);
+s32 cellDmuxGetAu(CellDmuxEsHandle esHandle, void* auInfo, void* auSpecificInfo);
+s32 cellDmuxPeekAu(CellDmuxEsHandle esHandle, void* auInfo, void* auSpecificInfo);
+s32 cellDmuxGetAuEx(CellDmuxEsHandle esHandle, void* auInfoEx, void* auSpecificInfo);
+s32 cellDmuxPeekAuEx(CellDmuxEsHandle esHandle, void* auInfoEx, void* auSpecificInfo);
 s32 cellDmuxReleaseAu(CellDmuxEsHandle esHandle);
 s32 cellDmuxFlushEs(CellDmuxEsHandle esHandle);
 

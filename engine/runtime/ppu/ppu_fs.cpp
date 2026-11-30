@@ -938,11 +938,48 @@ static void cellFsMkdir(ppu_context* ctx)
     char gpath[1024], hpath[1100];
     guest_strcpy(gpath, (uint32_t)ctx->gpr[3], sizeof gpath);
     host_path(hpath, sizeof hpath, gpath);
+    /* B4S: a path that already exists is CELL_EEXIST, as on the console. Sengoku Basara 4's HDD-cache installer
+     * creates its directories in a loop that ends on EEXIST; answered OK every time, its thread spun in mkdir on
+     * /dev_hdd1/.../nativePS3/movie forever and no file was ever cached. Missing parents are still created. */
+    fs_stat64_t st;
+    if (FS_STAT64(hpath, &st) == 0) {
+        if (ps3_env_once("PS3_FSLOG")) fprintf(stderr, "[fs] mkdir '%s' -> EEXIST\n", gpath);
+        ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)CELL_EEXIST;
+        return;
+    }
     int r = host_mkdir_p(hpath);
     if (ps3_env_once("PS3_FSLOG")) fprintf(stderr, "[fs] mkdir '%s' -> '%s' (%s)\n", gpath, hpath, r == 0 ? "OK" : "FAIL");
-    ctx->gpr[3] = CELL_OK;   /* existing dir is benign for boot */
+    ctx->gpr[3] = r == 0 ? CELL_OK : (uint64_t)(int64_t)(int32_t)CELL_EIO;
 }
 static void cellFsRmdir(ppu_context* ctx)  { ctx->gpr[3] = CELL_OK; }
+
+/* B4S: cellFsRename(from, to), with the same path mapping as open/stat/mkdir here. It was served by
+ * libs/filesystem/cellFs.c, whose own table has no /dev_hdd1, so every rename of a cache file
+ * (/dev_hdd1/.../temp.bin -> its final name) failed with ENOENT and Sengoku Basara 4's HDD cache stayed empty
+ * while the files it had just written were thrown away. */
+static void cellFsRename(ppu_context* ctx)
+{
+    char gfrom[1024], gto[1024], hfrom[1100], hto[1100];
+    if (!(uint32_t)ctx->gpr[3] || !(uint32_t)ctx->gpr[4]) {
+        ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)CELL_EFAULT; return;
+    }
+    guest_strcpy(gfrom, (uint32_t)ctx->gpr[3], sizeof gfrom);
+    guest_strcpy(gto, (uint32_t)ctx->gpr[4], sizeof gto);
+    host_path(hfrom, sizeof hfrom, gfrom);
+    host_path(hto, sizeof hto, gto);
+    /* The destination's directory exists when the title created it, which it does before renaming. */
+    uint32_t error = CELL_OK;
+    if (rename(hfrom, hto) != 0) {
+        switch (errno) {
+        case ENOENT: error = CELL_ENOENT; break;
+        case EEXIST: case ENOTEMPTY: error = CELL_EEXIST; break;
+        case EACCES: case EPERM: error = CELL_EACCES; break;
+        default:     error = CELL_EIO; break;
+        }
+    }
+    if (ps3_env_once("PS3_FSLOG")) fprintf(stderr, "[fs] rename '%s' -> '%s' (0x%08X)\n", gfrom, gto, error);
+    ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)error;
+}
 static void cellFsUnlink(ppu_context* ctx)
 {
     const uint32_t address = (uint32_t)ctx->gpr[3];
@@ -1240,6 +1277,7 @@ extern "C" void ppu_fs_register(void)
     ps3_hle_register_ctx(ps3_compute_nid("cellFsClosedir"), "cellFsClosedir", cellFsClosedir);
     ps3_hle_register_ctx(ps3_compute_nid("cellFsMkdir"),    "cellFsMkdir",    cellFsMkdir);
     ps3_hle_register_ctx(ps3_compute_nid("cellFsRmdir"),    "cellFsRmdir",    cellFsRmdir);
+    ps3_hle_register_ctx(ps3_compute_nid("cellFsRename"),   "cellFsRename",   cellFsRename);
     ps3_hle_register_ctx(ps3_compute_nid("cellFsUnlink"),   "cellFsUnlink",   cellFsUnlink);
     ps3_hle_register_ctx(ps3_compute_nid("cellFsFsync"),    "cellFsFsync",    cellFsFsync);
     ps3_hle_register_ctx(ps3_compute_nid("cellFsFtruncate"), "cellFsFtruncate", cellFsFtruncate);

@@ -24,6 +24,7 @@
 #include "../../runtime/ppu/ppu_memory.h"
 #include "../../third_party/at3_standalone/at3_bridge.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define AT3P_SAMPLES   2048
@@ -47,6 +48,12 @@ typedef struct {
     s32 next_frame;            /* frame the decoder expects next */
     s32 pcm_frame;             /* frame held in pcm[], -1 = none */
     float pcm[2][AT3P_SAMPLES];
+    /* B4S: streaming. Every byte the title adds is copied into `store`, a host
+     * copy of the file from its start, and `file` points there; `have` bytes of
+     * it are present. The title's buffer only carries data across. */
+    u8* store;                 /* NULL when the whole file came with SetData */
+    u32 have, total;           /* bytes present / data chunk end */
+    u32 buf_ea, buf_size;      /* the title's stream buffer */
 } AtracSlot;
 
 static AtracSlot s_slots[ATRAC_MAX_SLOTS];
@@ -139,6 +146,19 @@ static int decode_frame(AtracSlot* s, s32 k)
 
 static int looping(const AtracSlot* s) { return s->t.loop_start >= 0 && s->loop_num != 0; }
 
+/* B4S: frames decodable from what is in memory past the play position, or, once the whole stream is in, which
+ * kind of all-on-memory it is. */
+static s32 remain_frames(const AtracSlot* s)
+{
+    if (!s->store) return CELL_ATRAC_ALLDATA_IS_ON_MEMORY;
+    if (s->have >= s->total)
+        return s->t.loop_start >= 0 ? CELL_ATRAC_LOOP_STREAM_DATA_IS_ON_MEMORY
+                                    : CELL_ATRAC_NONLOOP_STREAM_DATA_IS_ON_MEMORY;
+    const s32 frames_in = (s32)((s->have - s->t.data_off) / s->t.block_align);
+    const s32 r = frames_in - s->pos / AT3P_SAMPLES;
+    return r > 0 ? r : 0;
+}
+
 s32 cellAtracSetDataAndGetMemSize(u32 pHandle, u32 pucBufferAddr, u32 uiReadByte,
                                   u32 uiBufferByte, u32 puiWorkMemByte)
 {
@@ -153,19 +173,28 @@ s32 cellAtracSetDataAndGetMemSize(u32 pHandle, u32 pucBufferAddr, u32 uiReadByte
         fprintf(stderr, "[cellAtrac] SetData: not an ATRAC3plus file (0x%08X)\n", (u32)rc);
         return rc;
     }
-    if (uiReadByte < t.data_off + t.data_bytes)
-        fprintf(stderr, "[cellAtrac] SetData: %u of %u bytes on memory -- STREAMING is "
-                        "not implemented; this track will decode garbage\n",
-                uiReadByte, t.data_off + t.data_bytes);
     if (s->dec) at3p_close(s->dec);
+    free(s->store);
     memset(s, 0, sizeof(*s));
     s->handle_ea = pHandle;
     s->file = file;
+    s->total = t.data_off + t.data_bytes;
+    if (uiReadByte < s->total) {
+        /* B4S: streaming. Keep a host copy of the file the title fills in through AddStreamData. */
+        s->store = (u8*)malloc(s->total);
+        if (!s->store) return (s32)CELL_ATRAC_ERROR_API_FAIL;
+        memcpy(s->store, file, uiReadByte);
+        s->have = uiReadByte;
+        s->file = s->store;
+        s->buf_ea = pucBufferAddr;
+        s->buf_size = uiBufferByte;
+        fprintf(stderr, "[cellAtrac] SetData: streaming, %u of %u bytes on memory, buffer 0x%08X/0x%X\n",
+                uiReadByte, s->total, pucBufferAddr, uiBufferByte);
+    }
     s->t = t;
     s->pos = t.first;
     s->next_frame = 0;         /* start of the stream, like the console */
     s->pcm_frame = -1;
-    (void)uiBufferByte;
     if (puiWorkMemByte) vm_write32(puiWorkMemByte, 0x1000);
     fprintf(stderr, "[cellAtrac] SetData handle=0x%08X ch=%u frames=%u first=%d end=%d loop=[%d,%d)\n",
             pHandle, t.channels, t.data_bytes / t.block_align, t.first, t.end,
@@ -197,6 +226,7 @@ s32 cellAtracDeleteDecoder(u32 pHandle)
     AtracSlot* s = slot_of(pHandle);
     if (!s) return (s32)CELL_ATRAC_ERROR_UNSET_DATA;
     if (s->dec) at3p_close(s->dec);
+    free(s->store);
     memset(s, 0, sizeof(*s));
     return CELL_OK;
 }
@@ -220,6 +250,8 @@ s32 cellAtracDecode(u32 pHandle, u32 pfOutAddr, u32 puiSamples, u32 puiFinishfla
     }
     const s32 limit = looping(s) ? s->t.loop_end : s->t.end;
     const s32 k = s->pos / AT3P_SAMPLES, at = s->pos - k * AT3P_SAMPLES;
+    if (s->store && s->t.data_off + (u32)(k + 1) * s->t.block_align > s->have)
+        return (s32)CELL_ATRAC_ERROR_NODATA_IN_BUFFER;   /* the stream has not reached this frame yet */
     s32 n = AT3P_SAMPLES - at;
     if (n > limit - s->pos) n = limit - s->pos;
     decode_frame(s, k);
@@ -233,14 +265,15 @@ s32 cellAtracDecode(u32 pHandle, u32 pfOutAddr, u32 puiSamples, u32 puiFinishfla
     s->pos += n;
     if (puiSamples) vm_write32(puiSamples, (u32)n);
     if (puiFinishflag) vm_write32(puiFinishflag, !looping(s) && s->pos >= s->t.end);
-    if (piRemainFrame) vm_write32(piRemainFrame, (u32)CELL_ATRAC_ALLDATA_IS_ON_MEMORY);
+    if (piRemainFrame) vm_write32(piRemainFrame, (u32)remain_frames(s));
     return CELL_OK;
 }
 
 s32 cellAtracGetRemainFrame(u32 pHandle, u32 piRemainFrame)
 {
-    if (!slot_of(pHandle)) return (s32)CELL_ATRAC_ERROR_UNSET_DATA;
-    vm_write32(piRemainFrame, (u32)CELL_ATRAC_ALLDATA_IS_ON_MEMORY);
+    AtracSlot* s = slot_of(pHandle);
+    if (!s) return (s32)CELL_ATRAC_ERROR_UNSET_DATA;
+    vm_write32(piRemainFrame, (u32)remain_frames(s));
     return CELL_OK;
 }
 
@@ -325,5 +358,82 @@ s32 cellAtracResetPlayPosition(u32 pHandle, u32 uiSample, u32 uiWriteByte)
     const s32 p = s->t.first + (s32)uiSample;
     if (p >= s->t.end) return (s32)CELL_ATRAC_ERROR_ILLEGAL_SAMPLE;
     s->pos = p;
+    return CELL_OK;
+}
+
+/* ---------------------------------------------------------------------------
+ * B4S: streaming (Sengoku Basara 4 streams its system BGM). Unregistered, these were faked as CELL_OK with
+ * their outputs left as stack garbage, and the track decoded from bytes that never arrived.
+ * -----------------------------------------------------------------------*/
+
+/* cellAtracGetStreamDataInfo(pHandle, u8** ppucWritePointer, u32* puiWritableByte, u32* puiReadPosition): where
+ * to put the next bytes of the file (always the start of the title's buffer) and from which file offset. */
+s32 cellAtracGetStreamDataInfo(u32 pHandle, u32 ppucWritePointer, u32 puiWritableByte, u32 puiReadPosition)
+{
+    AtracSlot* s = slot_of(pHandle);
+    if (!s) return (s32)CELL_ATRAC_ERROR_UNSET_DATA;
+    if (!s->store) return (s32)CELL_ATRAC_ERROR_ALLDATA_IS_ONMEMORY;
+    const u32 left = s->total - s->have;
+    if (ppucWritePointer) vm_write32(ppucWritePointer, s->buf_ea);
+    if (puiWritableByte) vm_write32(puiWritableByte, left < s->buf_size ? left : s->buf_size);
+    if (puiReadPosition) vm_write32(puiReadPosition, s->have);
+    return CELL_OK;
+}
+
+/* cellAtracAddStreamData(pHandle, uiAddByte): the title wrote uiAddByte bytes at the write pointer. */
+s32 cellAtracAddStreamData(u32 pHandle, u32 uiAddByte)
+{
+    AtracSlot* s = slot_of(pHandle);
+    if (!s) return (s32)CELL_ATRAC_ERROR_UNSET_DATA;
+    if (!s->store) return (s32)CELL_ATRAC_ERROR_ALLDATA_IS_ONMEMORY;
+    if (uiAddByte > s->buf_size || uiAddByte > s->total - s->have)
+        return (s32)CELL_ATRAC_ERROR_ADD_DATA_IS_TOO_BIG;
+    memcpy(s->store + s->have, vm_base + s->buf_ea, uiAddByte);
+    s->have += uiAddByte;
+    return CELL_OK;
+}
+
+/* Data past the loop end stays in `store`, so a second buffer is never needed. */
+s32 cellAtracIsSecondBufferNeeded(u32 pHandle)
+{
+    return slot_of(pHandle) ? 0 : (s32)CELL_ATRAC_ERROR_UNSET_DATA;
+}
+
+s32 cellAtracGetSecondBufferInfo(u32 pHandle, u32 puiReadPosition, u32 puiDataByte)
+{
+    if (!slot_of(pHandle)) return (s32)CELL_ATRAC_ERROR_UNSET_DATA;
+    if (puiReadPosition) vm_write32(puiReadPosition, 0);
+    if (puiDataByte) vm_write32(puiDataByte, 0);
+    return (s32)CELL_ATRAC_ERROR_SECOND_BUFFER_NOT_NEEDED;
+}
+
+s32 cellAtracSetSecondBuffer(u32 pHandle, u32 pucSecondBufferAddr, u32 uiSecondBufferByte)
+{
+    (void)pucSecondBufferAddr; (void)uiSecondBufferByte;
+    if (!slot_of(pHandle)) return (s32)CELL_ATRAC_ERROR_UNSET_DATA;
+    return (s32)CELL_ATRAC_ERROR_SECOND_BUFFER_NOT_NEEDED;
+}
+
+/* cellAtracGetBufferInfoForResetting(pHandle, uiSample, CellAtracBufferInfo*): CellAtracBufferInfo is
+ * { be32 pucWriteAddr, uiWritableByte, uiMinWriteByte, uiReadPosition }. Everything streamed so far is kept, so
+ * a reset only needs what has not arrived yet: continue from `have`. */
+s32 cellAtracGetBufferInfoForResetting(u32 pHandle, u32 uiSample, u32 pBufferInfo)
+{
+    AtracSlot* s = slot_of(pHandle);
+    if (!s) return (s32)CELL_ATRAC_ERROR_UNSET_DATA;
+    if (s->t.first + (s32)uiSample >= s->t.end) return (s32)CELL_ATRAC_ERROR_ILLEGAL_SAMPLE;
+    if (!pBufferInfo) return (s32)CELL_ATRAC_ERROR_API_FAIL;
+    const u32 left = s->store ? s->total - s->have : 0;
+    vm_write32(pBufferInfo + 0x0, s->store ? s->buf_ea : 0);
+    vm_write32(pBufferInfo + 0x4, left < s->buf_size ? left : s->buf_size);
+    vm_write32(pBufferInfo + 0x8, 0);
+    vm_write32(pBufferInfo + 0xC, s->store ? s->have : 0);
+    return CELL_OK;
+}
+
+s32 cellAtracGetInternalErrorInfo(u32 pHandle, u32 piResult)
+{
+    if (!slot_of(pHandle)) return (s32)CELL_ATRAC_ERROR_UNSET_DATA;
+    if (piResult) vm_write32(piResult, 0);
     return CELL_OK;
 }

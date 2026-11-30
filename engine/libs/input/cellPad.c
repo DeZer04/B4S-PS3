@@ -884,6 +884,11 @@ s32 cellPadGetData(u32 port_no, CellPadData* data_guest)
 {
     { static int _once = 0;
       if (!_once++) printf("[cellPad] GetData polling begins (port %u)\n", port_no); }
+    /* B4S: how often the title polls, at powers of ten -- "the scripted press never fired" means either the
+     * title stopped polling or the press went unread, and only the count tells which. */
+    { static unsigned long long s_calls; static unsigned long long s_next = 1;
+      if (++s_calls == s_next) { s_next *= 10;
+          printf("[cellPad] GetData call #%llu (port %u)\n", s_calls, port_no); } }
     if (!s_pad_initialized)
         return CELL_PAD_ERROR_NOT_OPENED;
 
