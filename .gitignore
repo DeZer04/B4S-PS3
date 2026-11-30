@@ -57,6 +57,7 @@ ppu_recomp*.h
 ppu_hle_nids.cpp
 generated_spu/
 /spu/
+port/spu/
 spujobs/
 spu_jobs/
 flashpic/
