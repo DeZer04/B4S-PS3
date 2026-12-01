@@ -76,6 +76,7 @@ typedef struct spu_task_slots {
     /* counters (under mu) */
     unsigned long long tasks, direct, queued_total, overflow, blocks, created, spins_hit;
     unsigned long long qwait_ns_total, qwait_ns_max;   /* queue wait of dequeued tasks; max since reset */
+    unsigned long long qwait_hist[8];  /* queue waits < 1, 2, 4, 8, 16, 32, 64 ms and >= 64 ms (cumulative) */
     unsigned char cpus[1024 / 8];    /* affinity mask; all zero = none */
     int      have_cpus;
 } spu_task_slots;
@@ -194,6 +195,7 @@ static inline spu_slot_item* spu_slots_dequeue(spu_task_slots* s)
         const uint64_t w = spu_slots_now_ns() - it->enq_ns;
         s->qwait_ns_total += w;
         if (w > s->qwait_ns_max) s->qwait_ns_max = w;
+        { unsigned b = 0; uint64_t lim = 1000000ull; while (b < 7 && w >= lim) { b++; lim <<= 1; } s->qwait_hist[b]++; }
     }
     return it;
 }
@@ -391,11 +393,13 @@ static inline int spu_task_slots_stats(spu_task_slots* s, char* buf, size_t n, i
     pthread_mutex_lock(&s->mu);
     const int r = snprintf(buf, n, "tasks=%llu direct=%llu queued=%llu overflow=%llu blocks=%llu spinhits=%llu "
                            "threads=%u created=%llu slots=%u qwait_us_total=%llu qwait_us_max=%llu task_us_avg=%llu "
-                           "stall_us=%llu\n",
+                           "stall_us=%llu qwait_hist=%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu\n",
                            s->tasks, s->direct, s->queued_total, s->overflow, s->blocks, s->spins_hit, s->threads,
                            s->created, s->slots, s->qwait_ns_total / 1000ull, s->qwait_ns_max / 1000ull,
                            (unsigned long long)(s->task_ns_avg / 1000ull),
-                           (unsigned long long)(spu_slots_stall_ns(s) / 1000ull));
+                           (unsigned long long)(spu_slots_stall_ns(s) / 1000ull), s->qwait_hist[0], s->qwait_hist[1],
+                           s->qwait_hist[2], s->qwait_hist[3], s->qwait_hist[4], s->qwait_hist[5], s->qwait_hist[6],
+                           s->qwait_hist[7]);
     if (reset) s->qwait_ns_max = 0;
     pthread_mutex_unlock(&s->mu);
     return r;
