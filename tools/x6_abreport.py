@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Per-segment report for an x6_abrun.sh run pulled to the PC (review R19).
+"""Per-segment report for an x6_abrun.sh run pulled to the PC (review R19/R24).
 
-  x6_abreport.py OUT_DIR [HZ]          OUT_DIR = .../run/ab_TAG pulled with adb (contains seg*/)
+  x6_abreport.py OUT_DIR [HZ]          OUT_DIR = .../run/ab_TAG pulled with adb (contains pid and seg*/)
 
-Per segment: fps over the measured window; CPU ms/frame (user, sys) for the main thread, the slot workers /
-pool, the nativeFiber PPU thread, the busiest unnamed thread (the MultiStream raw SPU) and the process;
-per-cluster CPU busy fraction (cpu0-3 A55, cpu4-7 A78) from /proc/stat; run-queue wait of main; SPU tasks
-per frame; slot valve (overflow) and blocking-release counts per frame; audio blocks/s and blocks with data
-per second (real time = 187.5); vmstat deltas (direct reclaim, swap). The main thread is the pid in the
-driver's .out (or the lowest tid of the first snapshot that matches the run.log's first thread).
+Per segment: fps over the measured window; CPU ms/frame of the main thread, the SPU slots/pool, nativeFiber,
+the MultiStream raw SPU ("raw spu") and the RSX frame thread, by thread name (research/thread-names); the
+process; A55 (cpu0-3) and A78 (cpu4-7) busy %; main's run-queue wait; SPU tasks per frame (from the slot
+scheduler's own counter when slots run, else the log counter, granularity 2000 tasks); valve per frame, mean
+and max queue wait (the histogram's top bucket); audio blocks/s and blocks with data (real time 187.5);
+direct reclaim; the cpu4/7 clock (mean cur, and a flag when the cap changed inside the segment); INVALID
+segments (FIFO resync, no flips, < 50 % of the previous segment's flips) are shown and left out of the fits.
+Then time-term fits (value = a + b*segment + c*factor) for slots vs pool and approx vs exact, per CPU mask.
 """
 import os
 import re
@@ -31,19 +33,17 @@ def stat_lines(p):
         tid = line.split(" ", 1)[0]
         comm = line[line.index("(") + 1:line.rindex(")")]
         f = line[line.rindex(")") + 2:].split()
-        # f[0] = state (field 3); utime=14 stime=15 minflt=10 majflt=12 processor=39 -> index - 3
-        out[tid] = dict(comm=comm, ut=int(f[11]), st=int(f[12]), minf=int(f[7]), majf=int(f[9]), cpu=int(f[36]))
+        out[tid] = dict(comm=comm, ut=int(f[11]), st=int(f[12]), cpu=int(f[36]))
     return out
 
 
 def sched_lines(p):
     out = {}
-    if not os.path.exists(p):
-        return out
-    for line in open(p, errors="replace"):
-        m = re.match(r".*/task/(\d+)/schedstat:(\d+) (\d+)", line)
-        if m:
-            out[m.group(1)] = (int(m.group(2)), int(m.group(3)))
+    if os.path.exists(p):
+        for line in open(p, errors="replace"):
+            m = re.match(r".*/task/(\d+)/schedstat:(\d+) (\d+)", line)
+            if m:
+                out[m.group(1)] = (int(m.group(2)), int(m.group(3)))
     return out
 
 
@@ -53,7 +53,7 @@ def cpu_lines(p):
         f = line.split()
         if f[0].startswith("cpu") and f[0] != "cpu":
             v = [int(x) for x in f[1:]]
-            out[int(f[0][3:])] = (sum(v), v[3] + (v[4] if len(v) > 4 else 0))   # total, idle+iowait
+            out[int(f[0][3:])] = (sum(v), v[3] + (v[4] if len(v) > 4 else 0))
     return out
 
 
@@ -61,22 +61,64 @@ def vm_lines(p):
     return {l.split()[0]: int(l.split()[1]) for l in open(p) if len(l.split()) == 2}
 
 
-pid = None
-outs = [os.path.join(d, "..", f) for f in os.listdir(os.path.join(d, "..")) if f.startswith("x6_ab") and f.endswith(".out")]
-for o in outs:
-    m = re.search(r"pid=(\d+)", open(o).read())
-    if m:
-        pid = m.group(1)
-log = open(os.path.join(d, "run.log"), errors="replace").read() if os.path.exists(os.path.join(d, "run.log")) else ""
-names = {}
-guest = dict(re.findall(r'sys_ppu_thread_create tid=(\d+) name="([^"]*)"', log))
-for g, t in re.findall(r"\[THREAD (\d+)\] host thread started.*?hosttid=(\d+)", log):
-    names[t] = guest.get(g, "ppu" + g)
-audio = [kv(l) for l in open(os.path.join(d, "audio_stats.txt"))] if os.path.exists(os.path.join(d, "audio_stats.txt")) else []
+def category(comm, tid, main):
+    if tid == main or comm == "ppu main":
+        return "main"
+    if comm.startswith("spuslot") or comm == "spupool":
+        return "spu"
+    if comm.startswith("ppu nativeFib"):
+        return "fiber"
+    if comm == "raw spu":
+        return "audio"
+    if comm == "rsx frame":
+        return "rsx"
+    if comm.startswith("ppu "):
+        return "ppu"
+    return "other"
 
-print("%-22s %6s %6s %6s %6s %6s %6s %6s %5s %5s %6s %6s %6s %7s %7s %6s" % (
-    "segment", "fps", "proc", "sys", "main", "m.rqw", "slots", "fiber", "aud", "A55%", "A78%", "t/f", "ovf/f", "aud.b/s",
-    "aud.nz/s", "dscan"))
+
+def ols(rows):
+    n = len(rows)
+    if n < 4 or len(set(r[1] for r in rows)) < 2:
+        return None
+    X = [[1.0, float(r[0]), float(r[1])] for r in rows]
+    y = [r[2] for r in rows]
+    A = [[sum(X[k][i] * X[k][j] for k in range(n)) for j in range(3)] for i in range(3)]
+    a, b, c = A[0]; e1, e, f = A[1]; g, h, i = A[2]
+    det = a * (e * i - f * h) - b * (e1 * i - f * g) + c * (e1 * h - e * g)
+    if abs(det) < 1e-12:
+        return None
+    inv = [[(e * i - f * h) / det, (c * h - b * i) / det, (b * f - c * e) / det],
+           [(f * g - e1 * i) / det, (a * i - c * g) / det, (c * e1 - a * f) / det],
+           [(e1 * h - e * g) / det, (b * g - a * h) / det, (a * e - b * e1) / det]]
+    rhs = [sum(X[k][q] * y[k] for k in range(n)) for q in range(3)]
+    beta = [sum(inv[r][q] * rhs[q] for q in range(3)) for r in range(3)]
+    res = [y[k] - sum(beta[q] * X[k][q] for q in range(3)) for k in range(n)]
+    s2 = sum(v * v for v in res) / (n - 3) if n > 3 else float("nan")
+    return beta[2], (s2 * inv[2][2]) ** 0.5, beta[1], n
+
+
+pidf = os.path.join(d, "pid")
+if not os.path.exists(pidf):
+    sys.exit("no %s: the run did not record the game's pid (the main thread); refusing to guess (review R2)" % pidf)
+main = open(pidf).read().strip()
+audio = [kv(l) for l in open(os.path.join(d, "audio_stats.txt"))] if os.path.exists(os.path.join(d, "audio_stats.txt")) else []
+freq = []
+if os.path.exists(os.path.join(d, "freq.txt")):
+    for l in open(os.path.join(d, "freq.txt")):
+        f = l.split()
+        try:
+            c4 = f[2].split("=")[1].split("/"); c7 = f[3].split("=")[1].split("/")
+            freq.append((float(f[0]), int(c4[0]), int(c4[1]), int(c7[0]), int(c7[1])))
+        except (IndexError, ValueError):
+            pass
+if os.path.exists(os.path.join(d, "cgroup.txt")):
+    print("cgroup/cpuset: " + " | ".join(l.strip() for l in open(os.path.join(d, "cgroup.txt")) if l.strip())[:300])
+
+hdr = ("segment", "fps", "proc", "sys", "main", "m.rqw", "spu", "fiber", "audio", "rsx", "A55%", "A78%", "t/f",
+       "ovf/f", "qw.mean", "qw.max", "aud.b/s", "aud.nz/s", "dscan", "c4MHz", "cap")
+print("%-22s %6s %6s %5s %6s %6s %6s %6s %6s %5s %5s %5s %6s %6s %7s %7s %7s %8s %6s %6s %4s" % hdr)
+segs = []
 for seg in sorted(x for x in os.listdir(d) if x.startswith("seg")):
     S = os.path.join(d, seg)
     if not os.path.exists(os.path.join(S, "task1")):
@@ -85,51 +127,76 @@ for seg in sorted(x for x in os.listdir(d) if x.startswith("seg")):
     for line in open(os.path.join(S, "info")):
         info.update(kv(line))
     u0, u1, c0, c1 = float(info["u0"]), float(info["u1"]), int(info["c0"]), int(info["c1"])
-    flips = max(c1 - c0, 1)
+    flips = c1 - c0
+    inval = open(os.path.join(S, "INVALID")).read().strip() if os.path.exists(os.path.join(S, "INVALID")) else ""
+    if flips <= 0:
+        print("%-22s INVALID (%s)" % (seg[:22], inval or "no flips"))
+        continue
     fps = flips / (u1 - u0)
     k = 1000.0 / HZ / flips
     t0, t1 = stat_lines(os.path.join(S, "task0")), stat_lines(os.path.join(S, "task1"))
     s0, s1 = sched_lines(os.path.join(S, "sched0")), sched_lines(os.path.join(S, "sched1"))
-    main = pid or min(t1, key=int)
-    cats = {}
+    cats, psys = {}, 0.0
     for tid, b in t1.items():
         a = t0.get(tid, dict(ut=0, st=0))
         ms = ((b["ut"] - a["ut"]) + (b["st"] - a["st"])) * k
-        sysms = (b["st"] - a["st"]) * k
-        if tid == main:
-            c = "main"
-        elif b["comm"].startswith("spuslot") or (tid not in names and b["comm"] in ("MyGameRecomp",) and 0.3 < ms < 8):
-            c = "slots"
-        elif "nativeFiber" in names.get(tid, ""):
-            c = "fiber"
-        elif tid in names:
-            c = "ppu"
-        else:
-            c = "other"
-        x = cats.setdefault(c, [0.0, 0.0, []])
-        x[0] += ms; x[1] += sysms; x[2].append((ms, tid))
-    others = sorted(cats.get("other", [0, 0, []])[2], reverse=True)
-    aud = others[0][0] if others else 0.0     # the busiest unnamed thread: the MultiStream raw SPU
-    proc = sum(v[0] for v in cats.values()); psys = sum(v[1] for v in cats.values())
+        psys += (b["st"] - a["st"]) * k
+        c = category(b["comm"], tid, main)
+        cats[c] = cats.get(c, 0.0) + ms
+    proc = sum(cats.values())
     mrq = (s1.get(main, (0, 0))[1] - s0.get(main, (0, 0))[1]) / 1e6 / flips if main in s1 else float("nan")
     cp0, cp1 = cpu_lines(os.path.join(S, "cpu0")), cpu_lines(os.path.join(S, "cpu1"))
+
     def busy(cpus):
         tot = sum(cp1[c][0] - cp0[c][0] for c in cpus if c in cp1 and c in cp0)
         idle = sum(cp1[c][1] - cp0[c][1] for c in cpus if c in cp1 and c in cp0)
         return 100.0 * (tot - idle) / tot if tot else float("nan")
-    k0 = open(os.path.join(S, "tasks0")).read().strip(); k1 = open(os.path.join(S, "tasks1")).read().strip()
-    tpf = (int(k1) - int(k0)) / flips if k0.isdigit() and k1.isdigit() else float("nan")
-    ovf = float("nan")
+
+    tpf, ovf, qmean, qmax = float("nan"), float("nan"), float("nan"), "-"
     if os.path.exists(os.path.join(S, "slots0")) and os.path.exists(os.path.join(S, "slots1")):
         a, b = kv(open(os.path.join(S, "slots0")).read()), kv(open(os.path.join(S, "slots1")).read())
         ovf = (int(b["overflow"]) - int(a["overflow"])) / flips
+        dt = int(b["tasks"]) - int(a["tasks"])
+        if dt > 0:
+            tpf = dt / flips                     # the slot scheduler's own count: exact, slots mode only
+        dq = int(b["queued"]) - int(a["queued"])
+        if dq > 0:
+            qmean = (int(b["qwait_us_total"]) - int(a["qwait_us_total"])) / dq / 1000.0
+        if "qwait_hist" in b and "qwait_hist" in a:
+            hb = [int(x) for x in b["qwait_hist"].split(",")]; ha = [int(x) for x in a["qwait_hist"].split(",")]
+            dh = [x - y for x, y in zip(hb, ha)]
+            lims = ["<1", "<2", "<4", "<8", "<16", "<32", "<64", ">=64"]
+            top = max((i for i, v in enumerate(dh) if v > 0), default=None)
+            qmax = lims[top] if top is not None else "-"
+    if tpf != tpf:
+        k0 = open(os.path.join(S, "tasks0")).read().strip(); k1 = open(os.path.join(S, "tasks1")).read().strip()
+        if k0.isdigit() and k1.isdigit():
+            tpf = (int(k1) - int(k0)) / flips    # log counter: +-2000 tasks granularity
     rows = [r for r in audio if "t" in r and u0 + 1 <= float(r["t"]) <= u1]
     ab = sum(int(r["blocks"]) for r in rows) / len(rows) if rows else float("nan")
     anz = sum(int(r["nz_blocks"]) for r in rows) / len(rows) if rows else float("nan")
     v0, v1 = vm_lines(os.path.join(S, "vmstat0")), vm_lines(os.path.join(S, "vmstat1"))
     dscan = sum(v1.get(x, 0) - v0.get(x, 0) for x in v1 if x.startswith("pgscan_direct"))
-    print("%-22s %6.2f %6.1f %6.1f %6.1f %6.2f %6.1f %6.1f %5.1f %5.0f %6.0f %6.1f %6.3f %7.1f %7.1f %6d" % (
-        seg[:22], fps, proc, psys, cats.get("main", [0])[0], mrq, cats.get("slots", [0])[0], cats.get("fiber", [0])[0], aud,
-        busy(range(0, 4)), busy(range(4, 8)), tpf, ovf, ab, anz, dscan))
-print("(ms CPU per frame; m.rqw = main run-queue wait ms/frame; A55%/A78% = cluster busy; t/f = SPU tasks/frame; "
-      "ovf/f = slot valve per frame; aud = audio port blocks/s, real time 187.5; dscan = direct-reclaim pages)")
+    fr = [f for f in freq if u0 <= f[0] <= u1]
+    c4 = sum(f[1] for f in fr) / len(fr) / 1000.0 if fr else float("nan")
+    capchg = "CHG" if fr and (len(set(f[2] for f in fr)) > 1 or len(set(f[4] for f in fr)) > 1) else "ok"
+    print("%-22s %6.2f %6.1f %5.1f %6.1f %6.2f %6.1f %6.1f %6.1f %5.1f %5.0f %5.0f %6.1f %6.3f %7.1f %7s %7.1f %8.1f %6d %6.0f %4s%s" % (
+        seg[:22], fps, proc, psys, cats.get("main", 0), mrq, cats.get("spu", 0), cats.get("fiber", 0), cats.get("audio", 0),
+        cats.get("rsx", 0), busy(range(0, 4)), busy(range(4, 8)), tpf, ovf, qmean, qmax, ab, anz, dscan, c4, capchg,
+        "  INVALID (%s)" % inval if inval else ""))
+    m = re.match(r"seg(\d+)_m(\d+)_c([0-9a-fA-F]+)_x(\d)", seg)
+    if m and not inval and capchg != "CHG":
+        segs.append((int(m.group(1)), int(m.group(2)), m.group(3), int(m.group(4)), fps, proc, anz))
+print("(ms CPU per frame; m.rqw = main run-queue wait ms/frame; t/f = SPU tasks/frame; ovf/f = slot valve per frame;\n"
+      " qw = queue wait ms (mean, and the top histogram bucket); aud = audio port blocks/s, real time 187.5; dscan =\n"
+      " direct-reclaim pages; c4MHz = mean cpu4 clock; cap CHG = the cpu4/7 cap changed inside the segment)")
+print("\nTime-term fits (INVALID and CHG segments left out):")
+for mask in sorted(set(s[2] for s in segs)):
+    for name, sel, fac in (("slots vs pool (exact)", lambda s: s[3] == 0, lambda s: 1 if s[1] > 0 else 0),
+                           ("approx vs exact (slots on)", lambda s: s[1] > 0, lambda s: s[3])):
+        rows = [s for s in segs if s[2] == mask and sel(s)]
+        for label, idx in (("fps", 4), ("proc ms/frame", 5), ("audio nz/s", 6)):
+            r = ols([(s[0], fac(s), s[idx]) for s in rows if s[idx] == s[idx]])
+            if r:
+                print("mask %-4s %-27s %-14s effect %+7.2f (se %.2f, t %+.1f), drift %+.2f/segment, n=%d"
+                      % (mask, name, label, r[0], r[1], r[0] / r[1] if r[1] else float("nan"), r[2], r[3]))
