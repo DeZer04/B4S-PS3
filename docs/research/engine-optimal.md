@@ -321,17 +321,17 @@ fps). **[M]** = measured here (on x86, this PC); **[E]** = estimated (reasoning 
 
 | # | Candidate | Expected X6 gain | Cost | Risk | Evidence |
 |---|---|---|---|---|---|
-| 1 | **SPURS run slots** (bounded workers, LIFO hand-off, affinity), `research/spu-slots` | pool 182 → ~40-65 ms/frame (-40 to -47 % process CPU), most of the pool's 86 ms of sys | low (done: one header, ~70 lines of wiring) | medium: a task that polls a queued task waits `stall_ms`; X6 tuning (N, CPUs) open | [M] PC: -21 % process CPU, -41 % pool CPU, involuntary switches → 0; [E] X6 magnitude (§11) |
+| 1 | **SPURS run slots** (bounded workers, LIFO hand-off, affinity, adaptive valve), `research/spu-slots` | **unknown on the X6**: pool 182 → 33 if the X6 excess (86 ms sys) goes, → ~142 if only the PC-starved effect applies | low (done, unit-tested) | medium: a polling waiter waits up to the valve (4x the mean task time); X6 tuning (N, CPUs) open | [M] PC idle cores: -19 to -21 % process CPU; PC starved: no CPU or fps change; [E] X6 (§11) |
 | 2 | **PPU VMX lowering**: whole-vector-reversed VRs, FPCR FZ/DN around VMX blocks, NEON for lvlx/lvrx/vperm | nativeFiber thread -30 to -45 %, main -5 % (~8-10 ms/frame) | medium (lifter + `ppu_vmx.h`, re-lift) | medium (NJ/NaN semantics; RPCS3 defaults are approximate too) | [M] ~35 NEON instructions per `vmaddfp` now; VMX helpers > half the VMX thread's visible samples on x86; [E] gain |
 | 3 | **PPU flags and registers as locals** (CR/XER/CTR + dead-flag elimination first, then callee-saved/non-argument GPRs) | main and other PPU threads -10 to -25 % (~5-10 ms/frame) | medium (flags) to high (GPRs: spill/reload around every call and slow path) | medium (ABI assumptions, as XenonRecomp warns) | [M] 124 XER and 48 CR memory updates in a 400-instruction function; [E] gain |
-| 4 | **Approximate SPU xfloat** for the MultiStream audio programs (`research/spu-xfloat`) | see §10.2 | low (done) | low for audio (RPCS3's default) | §10.2 |
+| 4 | **Approximate SPU xfloat** for the MultiStream audio programs (`research/spu-xfloat` v2, NaN/Inf-free) | audio real-time load 1.8-2.3 → 1.05-1.3 A78-s/s [E] | low (done, unit-tested) | low for audio: output unchanged on blocks/s, non-finite, clipping, RMS, peak; RPCS3 defaults to approximate | [M] PC: audio thread -42 %, process -8 % |
 | 5 | Thread placement on the X6 (main, nativeFiber, slots on cpu4-7; audio and minor threads on cpu0-3) | unknown, possibly large: the pool's 4.4x X6/PC ratio vs 2.3x for pinned-busy threads suggests A55 placement | low | low | [E]; needs the phone |
 | 6 | Cheaper `PPU_MM_SNAP` and store checks (one pointer to a struct of memory-model globals; fold the two watch words into one) | PPU -3 to -8 % | low-medium (lifter header) | low | [M] ~10 GOT loads per lifted call, 3 extra loads per store; [E] gain |
 | 7 | futex waits instead of `sched_yield` spins (`ts_lock`, `WrOutMbox`, DMA repeat-poll back-off) | small once the slots are in (their yields already vanished) | low | low | [M] invol. switches 0 with slots |
 | 8 | SPU registers as locals in the SPU lifter | SPU code -10 to -30 % | high | medium | [E] (LS stores alias `ctx->gpr`) |
 | 9 | Approximate xfloat for the job runner/physics | unknown | low (a define per TU) | **high** (`SPU_FLOAT_RZ` broke the game; physics feeds game state) | not tested |
 | 10 | Hot-set TU at -O2/-O3 (+PGO) via weakened symbols | <= 5 % PPU | low-medium | low | [M] static counts; [E] gain |
-| 11 | Native MultiStream DSP in host C | audio -70 % | high | medium | [E] |
+| 11 | **Cheaper audio DSP** (native I3DL2/mixing in host C, or the SPU lifter improvements on these programs) | the audio is ~1 A78 of fixed real-time load on the X6 even with approximate floats; 2x cheaper ≈ +3-5 fps | high | medium | [M] audio is real time (§10.4); [E] gain. Moved up by round 2 |
 | 12 | Whole-lift -O2/-O3, LTO | <= 5 %, not affordable (RAM) | high | - | rejected |
 | 13 | Native zlib inflate | 0 in battle (loading only) | low | low | [M] no zlib task in the battle log |
 | 14 | A JIT (LLVM, RPCS3-style) | - | very high | - | out of scope for a static recompiler; its techniques are in #1-#3 |
@@ -565,7 +565,9 @@ and their queued measurements. It runs unattended when it gets the lock; results
    `eng_abrun.sh` ABBA segments: pool vs slots 6, and xfloat 0/1, on all cores and on `taskset -c 0,1`.
 3. Android build of the same (`-DPORT_RECOMP_OPT=-O1;-g0 -DPORT_ANDROID_CPU=cortex-a78`).
 
-**X6 (only when the user allows):** `tools/x6_battle.sh` (now with the real window), with env
+**X6 (only when the user allows): `tools/x6_abrun.sh` (written, dry-run tested under mksh with a fake
+game, not run on the phone) and `tools/x6_abreport.py` implement the list below** (REVIEW R19). Earlier
+wording, kept for the record: `tools/x6_battle.sh` (now with the real window), with env
 `PS3RECOMP_SPU_TASK_SLOTS_CTL=/data/local/tmp/b4s/ps3/run/slots.ctl` and
 `PS3RECOMP_SPU_XFLOAT_CTL=.../xfloat.ctl` so one boot can alternate modes; record per segment:
 - `utime/stime`, `minflt/majflt`, `voluntary/nonvoluntary_ctxt_switches`, `schedstat` run delay per
