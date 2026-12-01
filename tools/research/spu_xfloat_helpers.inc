@@ -25,8 +25,11 @@ extern "C" {
 #endif
 extern int g_spu_xfloat_approx;
 /* per op kind (0 fa, 1 fs, 2 fm, 3 fma/fms/fnms): lanes, differ, ulp_sum, ulp_max, exact_ext, in_ext,
- * approx_nonfinite_raw, inf_times_zero */
-extern unsigned long long g_spu_xfloat_shadow[4][8];
+ * approx_nonfinite_raw, inf_times_zero, signed_zero (+0 vs -0 only), opposite_sign (non-zero, signs differ);
+ * ulp_sum/ulp_max count only same-sign differences */
+extern unsigned long long g_spu_xfloat_shadow[4][10];
+/* the lifted code that produced extended-range exact results (spu_workload.c, written to the stats file) */
+void spu__ap_note_site(void* ret, unsigned long long n);
 #ifdef __cplusplus
 }
 #endif
@@ -87,10 +90,11 @@ static inline __m128 spu__ap_fma_f(u128 a, u128 b, u128 c, int negp, int negc) {
 static inline int spu__ap_isext(uint32_t w) { return (w & SPU__AP_EXP) == SPU__AP_EXP; }
 static inline int spu__ap_iszero(uint32_t w) { return (w & SPU__AP_EXP) == 0; }
 /* kind: 0 fa, 1 fs, 2 fm, 3 fma family; mul: the op multiplies a by b */
-static inline void spu__ap_tally(int kind, int mul, const u128* a, const u128* b, const u128* c,
-                                 const u128* exact, const u128* raw, const u128* approx)
+/* noinline: __builtin_return_address(0) is then an address inside the lifted function that did the op */
+__attribute__((noinline)) static void spu__ap_tally(int kind, int mul, const u128* a, const u128* b, const u128* c,
+                                                    const u128* exact, const u128* raw, const u128* approx)
 {
-    unsigned long long d[8] = { 0 };
+    unsigned long long d[10] = { 0 };
     for (int i = 0; i < 4; i++) {
         const uint32_t e = exact->_u32[i], q = approx->_u32[i];
         d[0]++;
@@ -101,8 +105,10 @@ static inline void spu__ap_tally(int kind, int mul, const u128* a, const u128* b
                                                                             : (q & ~SPU__AP_SIGN) - (e & ~SPU__AP_SIGN);
                 d[2] += m;
                 if (m > d[3]) d[3] = m;
-            } else if (d[3] < 0xFFFFFFFFull) {
-                d[3] = 0xFFFFFFFFull;                         /* opposite signs: count as far apart */
+            } else if (((e | q) & ~SPU__AP_SIGN) == 0) {
+                d[8]++;                                        /* +0 vs -0 */
+            } else {
+                d[9]++;                                        /* opposite signs, not both zero */
             }
         }
         if (spu__ap_isext(e)) d[4]++;
@@ -111,7 +117,8 @@ static inline void spu__ap_tally(int kind, int mul, const u128* a, const u128* b
         if (mul && ((spu__ap_isext(a->_u32[i]) && spu__ap_iszero(b->_u32[i])) ||
                     (spu__ap_isext(b->_u32[i]) && spu__ap_iszero(a->_u32[i])))) d[7]++;
     }
-    for (int k = 0; k < 8; k++) {
+    if (d[4]) spu__ap_note_site(__builtin_return_address(0), d[4]);
+    for (int k = 0; k < 10; k++) {
         if (k == 3) {
             unsigned long long cur = __atomic_load_n(&g_spu_xfloat_shadow[kind][3], __ATOMIC_RELAXED);
             while (d[3] > cur && !__atomic_compare_exchange_n(&g_spu_xfloat_shadow[kind][3], &cur, d[3], 1,

@@ -20,8 +20,10 @@ $P/MyGameRecomp $P/EBOOT.elf > $R/run.log 2>&1 &
 G=$!; T0=$(date +%s); echo "pid=$G t0=$T0"
 seen() { grep -q -F "$1" $R/run.log; }
 thermal() { echo "$1 t=$(( $(date +%s) - T0 )) cpu0=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq) cpu4=$(cat /sys/devices/system/cpu/cpu4/cpufreq/scaling_cur_freq)/$(cat /sys/devices/system/cpu/cpu4/cpufreq/scaling_max_freq) cpu7=$(cat /sys/devices/system/cpu/cpu7/cpufreq/scaling_cur_freq)/$(cat /sys/devices/system/cpu/cpu7/cpufreq/scaling_max_freq) z_cpu1_4=$(cat /sys/class/thermal/thermal_zone27/temp) z_cpu1_7=$(cat /sys/class/thermal/thermal_zone30/temp) z_cpuss0=$(cat /sys/class/thermal/thermal_zone21/temp) cpu_therm=$(cat /sys/class/thermal/thermal_zone67/temp)" >> $OUT/thermal.txt; }
-# utime stime: fields 14/15 of stat, i.e. 12/13 after "pid (comm) " (a thread name may contain spaces)
-cpusnap() { { echo "PROC $(sed 's/^.*) //' /proc/$G/stat | cut -d' ' -f12,13)"; for t in /proc/$G/task/*; do echo "${t##*/} $(sed 's/^.*) //' $t/stat 2>/dev/null | cut -d' ' -f12,13) $(cat $t/comm 2>/dev/null | tr ' ' _)"; done; } > $1; }
+# utime stime: fields 14/15 of stat, i.e. 12/13 after "pid (comm) " (a thread name may contain spaces). One cat and
+# an in-shell loop: the old per-thread sed/cut took 6-8 s on the phone, inside the window (review R19).
+cpusnap() { { echo "PROC $(sed 's/^.*) //' /proc/$G/stat | cut -d' ' -f12,13)"
+  cat /proc/$G/task/*/stat 2>/dev/null | while read -r line; do tid=${line%% *}; set -- ${line##*) }; echo "$tid ${12} ${13}"; done; } > $1; }
 # phase: milestone file, then the presses (hex masks) to send while waiting for it
 set_phase() {
   case $1 in

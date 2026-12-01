@@ -9,17 +9,19 @@
 # Each segment: switch, settle 4 s, snapshot, SEG_SECONDS, snapshot. Output /mnt/f/basara_work/eng_runs/TAG/segNN_*/
 # with the same files eng_report.py reads, plus tasks.txt (the pool's task counter at both ends).
 # PERF_SEG=<n> (env of this script) samples segment n with perf (user-space cpu-clock, all threads).
-# Other hosts: ENG_HOME (default ~/eng), ENG_OUT, ENG_DISC, ENG_FLASH, ENG_EBOOT.
+# Other hosts: ENG_HOME (default ~/eng), ENG_OUT, ENG_DISC, ENG_FLASH, ENG_EBOOT. WARMUP: seconds after the battle
+# start before the first segment (default 56 + 4 s settle = B+60). Per segment also: slots0/1.txt and xf0/1.txt
+# (the scheduler's and the shadow counters at both ends), window.txt (uptime); audio_stats.txt (PS3_AUDIO_STATS).
 TAG=$1; BIN=$2; SEG=$3; SEGS=$4; shift 4
 E=${ENG_HOME:-$HOME/eng}; R=$E/run; PADF=$R/pad.txt; CTL=$R/slots.ctl; XCTL=$R/xfloat.ctl; OUT=${ENG_OUT:-/mnt/f/basara_work/eng_runs}/$TAG
 TOOLS=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p $OUT
 MENU=$(cat $TOOLS/pad_to_battle_st018.txt | tr ',' '\n' | awk -F: '$1<=300' | paste -sd,)
-: > $PADF; echo 0 > $CTL; echo 0 > $XCTL
+: > $PADF; echo 0 > $CTL; echo 0 > $XCTL; AST=$R/audio_stats.txt; : > $AST
 export PS3_VFS_ROOT=${ENG_DISC:-/mnt/f/basara_work/ps3/disc/BLJM61248} PS3_DEV_FLASH=${ENG_FLASH:-/mnt/f/basara_work/ps3/rpcs3/dev_flash}
 export PS3_HDD0_ROOT=$R/hdd0 PS3_HDD1_ROOT=$R/hdd1 PS3_TITLE=BLJM61248
 export PAD_ALWAYS_CHANGE=1 PAD_SCRIPT="$MENU" PAD_FILE=$PADF PS3_RSX_NULL_NODRAW=1 PS3_VERBOSE=0 PS3RECOMP_SPU_TASK_POOL=1
-export PS3RECOMP_SPU_TASK_SLOTS_CTL=$CTL PS3RECOMP_SPU_XFLOAT_CTL=$XCTL
+export PS3RECOMP_SPU_TASK_SLOTS_CTL=$CTL PS3RECOMP_SPU_XFLOAT_CTL=$XCTL PS3_AUDIO_STATS=$AST
 for kv in "$@"; do export "$kv"; done
 cd $R; ulimit -c 0
 timeout -s INT 1800 $BIN ${ENG_EBOOT:-$HOME/b4s/eboot/EBOOT.elf} > $R/run.log 2>&1 &
@@ -48,7 +50,7 @@ while :; do
   sleep 1
 done
 if [ $TB != 0 ]; then
-  sleep 16
+  sleep ${WARMUP:-56}   # REVIEW R12: segments start at >= B+60 (4 s settle follows)
   i=0; curcpus=all
   for spec in $SEGS; do
     i=$((i+1)); IFS=: read -r mode cpus xf <<< "$spec"; xf=${xf:-0}
@@ -63,11 +65,11 @@ if [ $TB != 0 ]; then
     fi
     sleep 4
     kill -0 $PID 2>/dev/null || { echo "process gone before seg $i" | tee -a $OUT/info.txt; break; }
-    c0=$(grep -c "SetPrepareFlip" $R/run.log); u0=$(cut -d" " -f1 /proc/uptime); k0=$(tasks_now); snap $D/cpu0.txt
+    c0=$(grep -c "SetPrepareFlip" $R/run.log); u0=$(cut -d" " -f1 /proc/uptime); k0=$(tasks_now); snap $D/cpu0.txt; cp $CTL.stats $D/slots0.txt 2>/dev/null; cp $XCTL.stats $D/xf0.txt 2>/dev/null
     if [ "${PERF_SEG:-0}" = "$i" ]; then   # PERF_SEG=<n>: sample segment n (user space, all threads)
       perf record -e cpu-clock -F 999 -p $PID -o $R/perf_seg.data -- sleep $SEG > /dev/null 2>&1
     else sleep $SEG; fi
-    c1=$(grep -c "SetPrepareFlip" $R/run.log); u1=$(cut -d" " -f1 /proc/uptime); k1=$(tasks_now); snap $D/cpu1.txt
+    c1=$(grep -c "SetPrepareFlip" $R/run.log); u1=$(cut -d" " -f1 /proc/uptime); k1=$(tasks_now); snap $D/cpu1.txt; cp $CTL.stats $D/slots1.txt 2>/dev/null; cp $XCTL.stats $D/xf1.txt 2>/dev/null; echo "$u0 $u1" > $D/window.txt; cp $AST $D/../audio_stats.txt 2>/dev/null
     grep "pid=" $OUT/info.txt > $D/info.txt
     echo "$k0 $k1" > $D/tasks.txt
     echo "TAG=$TAG seg=$i mode=$mode cpus=$cpus xf=$xf flips=$((c1-c0)) window=$(awk -v a=$u0 -v b=$u1 'BEGIN{printf "%.2f", b-a}')s fps=$(awk -v a=$c0 -v b=$c1 -v x=$u0 -v y=$u1 'BEGIN{printf "%.2f", (b-a)/(y-x)}') tasks/frame=$(awk -v a=$k0 -v b=$k1 -v f=$((c1-c0)) 'BEGIN{ if (f>0) printf "%.1f", (b-a)/f}')" | tee $D/result.txt | tee -a $OUT/segments.txt

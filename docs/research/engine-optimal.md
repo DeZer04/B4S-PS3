@@ -7,7 +7,7 @@ whether **>= 35 fps CPU-only battle on the X6** is reachable.
 
 Labels used below: **[M]** measured (with the source), **[E]** estimated (with the reasoning).
 
-## Summary (2026-12-01)
+## Summary (2026-12-01, after review round 2)
 
 (Section numbers 7 and 8 are not used; the order below is the reading order.)
 
@@ -17,19 +17,26 @@ Labels used below: **[M]** measured (with the source), **[E]** estimated (with t
   The real X6 fps of the 2026-11-30 runs is **13.9-14.9**, not 16.2-16.9 (REVIEW R1).
 - **Lifted code** (§2): guest state lives in memory, flags are computed eagerly, a VMX `vmaddfp` is ~35
   NEON instructions, an exact SPU float op 45-86. -O2 changes little (§3); the lifter is the lever.
-- **Prototypes, measured on this PC with in-run ABBA segments** (§10):
-  - `research/spu-slots` (6 run slots, like 6 SPUs): **-21 % process CPU, -41 % pool CPU, involuntary
-    switches 700-1200 → 0** with idle cores; **+2.6 % fps** when starved to 2 vCPUs; no task blocked, the
-    stall valve fired 4 times in 4 minutes.
-  - `research/spu-xfloat` (approximate floats on the audio programs, RPCS3's default trade): **the audio
-    thread -55 %, process -12 %**, +2-9 % fps when starved.
-  - A dedicated core for the main thread: **-28 % fps** when starved; the frame is bound by the combined
-    throughput of main + SPU jobs + nativeFiber.
-- **Projection** (§11): measured changes → **~34 fps CPU-only (30-38)** if the game keeps all 4.15 cores'
-  worth it had, **~25 (22-28) with one A78 kept for RSX**. With the (estimated) PPU lifter work: ~39 / ~29.
-- **Call:** the ≥ 35 fps CPU-only gate is **borderline and not established**; with a core for the renderer
-  it is a **no-go** on current evidence. Next decisive step: X6 run of slots + audio xfloat on the merged
-  tree; continue only if it reaches ≥ 32 fps CPU-only (§11, §12).
+- **Prototypes, measured on this PC with in-run ABBA segments, x86, pre-merge base** (§10):
+  - `research/spu-slots` (6 run slots, like 6 SPUs; v2 with an adaptive stall valve and unit tests):
+    **-19 to -21 % process CPU, -41 % pool CPU, involuntary switches 700-1200 → 0 with idle cores**;
+    **no fps effect when starved to 2 vCPUs** (-0.3 ± 0.4 fps with a time term; round 1's +2.6 % was
+    drift); **+8 % fps (t 5.2) on the locked `<build-host>` run, CPU-bound on 16 threads** (§10.6). Its X6 effect
+    cannot be measured on a PC.
+  - `research/spu-xfloat` (approximate floats on the audio programs; v2 is NaN/Inf-free by construction
+    and has a shadow mode): **the audio thread -42 % (hardened; -55 % unhardened), process -8 to -12 %**,
+    the audio output unchanged by every numeric check (blocks/s, non-finite, clipping, RMS, peak).
+  - `research/audio-stats`: **the game's audio is real-time work: with idle cores it fills all 187.5
+    blocks/s, on 2 vCPUs only 68-77 % of them.** On the X6 it needs ~1.8-2.3 A78-s/s exact, ~1.05-1.3 with
+    approximate floats [E]; run4's 0.445 s/s implies most audio blocks were dropped there.
+  - A dedicated core for main on 2 vCPUs: -28 % fps (don't starve the other frame-critical threads).
+- **Projection** (§11, round 2): the measured package gives **~10-32 fps CPU-only on all cores, ~5-29 with
+  one A78 kept for RSX**; the spread is the unknown X6 slots effect and the audio's real-time load
+  (0.8-1.9 A78-s/s with approximate floats).
+- **Call:** the ≥ 35 fps CPU-only gate is **unlikely**; with a core for the renderer it is a **no-go** on
+  current evidence. The X6 run (`tools/x6_abrun.sh`, not run: the phone is off limits) decides the slots
+  step and the audio load. Decision rule: cpu0-6, median of ≥ 3 sustained runs with audio in real time:
+  ≥ 30 go, 24-30 prototype the lifter work and require ≥ +15 % on the X6, < 24 stop (§11).
 
 ## 0. Hosts and what could be measured
 
@@ -316,17 +323,17 @@ fps). **[M]** = measured here (on x86, this PC); **[E]** = estimated (reasoning 
 
 | # | Candidate | Expected X6 gain | Cost | Risk | Evidence |
 |---|---|---|---|---|---|
-| 1 | **SPURS run slots** (bounded workers, LIFO hand-off, affinity), `research/spu-slots` | pool 182 → ~40-65 ms/frame (-40 to -47 % process CPU), most of the pool's 86 ms of sys | low (done: one header, ~70 lines of wiring) | medium: a task that polls a queued task waits `stall_ms`; X6 tuning (N, CPUs) open | [M] PC: -21 % process CPU, -41 % pool CPU, involuntary switches → 0; [E] X6 magnitude (§11) |
+| 1 | **SPURS run slots** (bounded workers, LIFO hand-off, affinity, adaptive valve), `research/spu-slots` | **unknown on the X6**: pool 182 → 33 if the X6 excess (86 ms sys) goes, → ~142 if only the PC-starved effect applies | low (done, unit-tested) | medium: a polling waiter waits up to the valve (4x the mean task time); X6 tuning (N, CPUs) open | [M] PC idle cores: -19 to -21 % process CPU; PC starved: no CPU or fps change; [E] X6 (§11) |
 | 2 | **PPU VMX lowering**: whole-vector-reversed VRs, FPCR FZ/DN around VMX blocks, NEON for lvlx/lvrx/vperm | nativeFiber thread -30 to -45 %, main -5 % (~8-10 ms/frame) | medium (lifter + `ppu_vmx.h`, re-lift) | medium (NJ/NaN semantics; RPCS3 defaults are approximate too) | [M] ~35 NEON instructions per `vmaddfp` now; VMX helpers > half the VMX thread's visible samples on x86; [E] gain |
 | 3 | **PPU flags and registers as locals** (CR/XER/CTR + dead-flag elimination first, then callee-saved/non-argument GPRs) | main and other PPU threads -10 to -25 % (~5-10 ms/frame) | medium (flags) to high (GPRs: spill/reload around every call and slow path) | medium (ABI assumptions, as XenonRecomp warns) | [M] 124 XER and 48 CR memory updates in a 400-instruction function; [E] gain |
-| 4 | **Approximate SPU xfloat** for the MultiStream audio programs (`research/spu-xfloat`) | see §10.2 | low (done) | low for audio (RPCS3's default) | §10.2 |
+| 4 | **Approximate SPU xfloat** for the MultiStream audio programs (`research/spu-xfloat` v2, NaN/Inf-free) | audio real-time load 1.8-2.3 → 1.05-1.3 A78-s/s [E] | low (done, unit-tested) | low for audio: output unchanged on blocks/s, non-finite, clipping, RMS, peak; RPCS3 defaults to approximate | [M] PC: audio thread -42 %, process -8 % |
 | 5 | Thread placement on the X6 (main, nativeFiber, slots on cpu4-7; audio and minor threads on cpu0-3) | unknown, possibly large: the pool's 4.4x X6/PC ratio vs 2.3x for pinned-busy threads suggests A55 placement | low | low | [E]; needs the phone |
 | 6 | Cheaper `PPU_MM_SNAP` and store checks (one pointer to a struct of memory-model globals; fold the two watch words into one) | PPU -3 to -8 % | low-medium (lifter header) | low | [M] ~10 GOT loads per lifted call, 3 extra loads per store; [E] gain |
 | 7 | futex waits instead of `sched_yield` spins (`ts_lock`, `WrOutMbox`, DMA repeat-poll back-off) | small once the slots are in (their yields already vanished) | low | low | [M] invol. switches 0 with slots |
 | 8 | SPU registers as locals in the SPU lifter | SPU code -10 to -30 % | high | medium | [E] (LS stores alias `ctx->gpr`) |
 | 9 | Approximate xfloat for the job runner/physics | unknown | low (a define per TU) | **high** (`SPU_FLOAT_RZ` broke the game; physics feeds game state) | not tested |
 | 10 | Hot-set TU at -O2/-O3 (+PGO) via weakened symbols | <= 5 % PPU | low-medium | low | [M] static counts; [E] gain |
-| 11 | Native MultiStream DSP in host C | audio -70 % | high | medium | [E] |
+| 11 | **Cheaper audio DSP** (native I3DL2/mixing in host C, or the SPU lifter improvements on these programs) | the audio is ~1 A78 of fixed real-time load on the X6 even with approximate floats; 2x cheaper ≈ +3-5 fps | high | medium | [M] audio is real time (§10.4); [E] gain. Moved up by round 2 |
 | 12 | Whole-lift -O2/-O3, LTO | <= 5 %, not affordable (RAM) | high | - | rejected |
 | 13 | Native zlib inflate | 0 in battle (loading only) | low | low | [M] no zlib task in the battle log |
 | 14 | A JIT (LLVM, RPCS3-style) | - | very high | - | out of scope for a static recompiler; its techniques are in #1-#3 |
@@ -339,6 +346,13 @@ segment). Base binary = the 2026-11-26 local build; variants relink its objects 
 runtime TUs (`eng_variant.sh`), so the lift is byte-identical in both arms. Numbers per frame; vsync cap
 60 fps. Raw data: `F:\basara_work\eng_runs\<tag>` (not in the repo: run logs).
 
+**Scope (REVIEW R12):** every result here is x86, on the **pre-merge** base (the merged TASK patch rewrote
+the same dispatch code; the slots' delta on the merged tree is unmeasured), and `taskset` inside the WSL VM
+is not physical pinning (vCPUs float over the hybrid i5-13400's P and E cores and are shared with other
+sessions). One-boot ABBA cancels linear drift, not random interference or warm-up: the first segments of
+`ab_slots_1`/`ab_sx_1`/`ab_place_1` started at B+20 (later runs at B+60). **Large effects (CPU -20 %,
+the audio thread -55 %, switches → 0) are established; the <= 5 % fps effects are not** (see each item).
+
 ### 10.1 `research/spu-slots`: N run slots instead of a thread per task (`ab_slots_1`) [M]
 
 | segment | host CPUs | scheduler | fps | process CPU | sys | SPU pool | pool invol. switches | pool run-queue wait | main |
@@ -347,26 +361,31 @@ runtime TUs (`eng_variant.sh`), so the lift is byte-identical in both arms. Numb
 | 2 | 16 vCPU | 6 slots | 60.0 | 53.7 | 4.0 | 20.5 | 0 | 0.0 | 10.77 |
 | 3 | 16 vCPU | 6 slots | 60.0 | 54.0 | 4.0 | 20.6 | 0 | 0.0 | 10.80 |
 | 4 | 16 vCPU | pool | 59.5 | 66.4 | 8.4 | 33.4 | 684 | 9.1 | 11.27 |
-| 5 | 4 vCPU (0,2,4,6) | pool | 59.9 | 43.9 | 2.6 | 15.2 | 103 | 85.4 | 9.28 |
+| 5 | 4 vCPU (0,2,4,6), still at the cap | pool | 59.9 | 43.9 | 2.6 | 15.2 | 103 | 85.4 | 9.28 |
 | 6 | 4 vCPU | 6 slots | 58.4 | 43.9 | 2.3 | 14.9 | 62 | 25.3 | 9.41 |
 | 7 | 4 vCPU | 6 slots | 60.0 | 44.0 | 2.1 | 11.7 | 40 | 22.4 | 9.50 |
 | 8 | 4 vCPU | pool | 59.7 | 43.7 | 2.3 | 15.1 | 92 | 84.8 | 9.21 |
 
 SPU tasks per frame stayed at 38-39.4 in every segment (the work is the same).
 
-- **With idle cores (16 vCPU): -21 % process CPU (68.0 → 53.9 ms/frame, medians of the ABBA pairs),
-  -41 % SPU pool CPU, -55 % sys, involuntary switches 700-1200 → 0, main thread -6 %.** The difference
+- **With idle cores (16 vCPU): -21 % process CPU (68.0 → 53.9 ms/frame, medians of the ABBA pairs; -19 %
+  if the warm-up segment 1 is dropped), -41 % SPU pool CPU, -55 % sys, involuntary switches 700-1200 → 0,
+  main thread -6 %.** The difference
   between the pool on 16 and on 4 vCPUs (35 vs 15 ms/frame for the same tasks) is CPU that grows into idle
   cores: yield-spinning, not work.
-- **Core-starved (4 vCPU): no CPU change (43.9 vs 43.9), fps unchanged within noise (59.8 vs 59.2), the
-  tasks' run-queue wait falls from 85 to 22-25 ms/frame** (they wait in the slot queue instead).
+- **4 vCPU (still at the 60 fps cap, so not core-starved): no CPU change (43.9 vs 43.9), the tasks'
+  run-queue wait falls from 85 to 22-25 ms/frame** (they wait in the slot queue instead). Only the 2-vCPU
+  arm (§10.2) has fps as the metric.
 - So the slots remove the spin and the scheduler churn; they do not make the SPU work itself cheaper
   (~15 ms/frame of real job work on this PC).
 - Scheduler counters at the end of the run (`task pool: ... slots=6 direct=43367 queued=234036
   overflow=4 blocks=0`): most tasks were taken by the worker that finished the previous one (no
   hand-off), **no job-runner task ever blocked** in a channel wait or WAIT_SIGNAL, and the stall monitor
-  had to start a task past the limit only 4 times in ~4 minutes of slot segments. So the bounded model fits
-  this workload; the safety valve is there for other titles.
+  had to start a task past the limit only 4 times in ~4 minutes of slot segments (16 and 4 vCPU). **In
+  `ab_sx_1`, whose slot segments include the 2-vCPU arm, it fired 27 times** (`overflow=27` at the end):
+  the valve is time-based and fires more when tasks run longer, which is what the X6 does (REVIEW R13).
+  `research/spu-slots` v2 therefore waits max(stall_ms, 4 x the mean task time) and logs the counters per
+  segment (§10.4).
 - Summary tables: `docs/research/data/ab_slots_1.txt`.
 
 ### 10.2 `research/spu-xfloat` on the audio programs, and the slots when core-starved (`ab_sx_1`) [M]
@@ -394,14 +413,13 @@ Same method; the variant has both changes, the MultiStream programs (`spu_3cf4c9
   45-86 instructions per op (§4) against ~6 for the approximate ones, so a similar or larger cut is
   expected on the X6 [E]. Audio correctness was not checked by ear (no audio device on the headless
   build); RPCS3 ships the same trade as its default.
-- **When core-starved (2 vCPUs) fps finally depends on the scheduler: pool 45.4/46.7, slots 47.3/47.1
-  (ABBA: +1.2 fps, +2.6 %).** The game drifts upward over the run (segment 10, slots, is 49.3), which
-  the ABBA order cancels if linear; the effect is small but consistent. Approximate audio floats add
-  ~+1.1 fps in the one starved pair (9 vs 10, +2.1 %, not repeated).
+- **When core-starved (2 vCPUs): pool 45.4/46.7, slots 47.3/47.1 (one ABBA block: pair differences
+  +1.90 and +0.38 fps, t ≈ 1.5 with n = 2). Not established** (REVIEW R12): same-config 2-vCPU segments
+  span 4.8-6.4 % within one run (segment 10, slots, is 49.3). `ab_v2_1` repeats it with two ABBA blocks
+  and an A/A pair (§10.4). Approximate audio floats: +1.1 fps in this run's one starved pair (9 vs 10).
 - **The main thread waits 7-10 ms per frame in the run queue when starved** (it runs only 7 ms/frame):
   at 47 fps (21.3 ms frame) almost half of the main thread's non-blocked time is waiting for a core
-  behind the audio thread, the pool and nativeFiber. This is the X6 situation (no idle core) and points
-  at placement/priority for the main thread (§10.3).
+  behind the audio thread, the pool and nativeFiber.
 - The main thread also burns less CPU per frame when starved (7.0 vs 10.6 ms): ~3.5 ms of its 16-vCPU
   CPU is spinning/polling that only happens when a core is free.
 
@@ -417,66 +435,164 @@ other thread on vCPU 2; `0,2` = all threads share both. Data: `docs/research/dat
 | 2 vCPU | shared 0,2 | **47.9, 47.3** | 6.9-7.2 | 54 | 7.6 |
 | 2 vCPU | main alone on 0, rest on 2 | **34.6, 33.6** | 0.0 | 98 | 19.0 |
 
-- **Giving the main thread a core of its own makes it worse (-28 % fps when cores are scarce)**, although
-  its run-queue wait drops to zero: the SPU slots, the nativeFiber PPU thread and the audio thread then
-  share one core and the frame waits for them. The frame is bound by the **combined throughput of main +
-  SPU job work + nativeFiber**, not by the main thread alone. For the X6 this means: keep all
-  frame-critical threads together on the A78 cluster, move only what is not frame-critical (audio, minor
-  PPU threads) to the A55s, and do not dedicate an A78 to the main thread.
-- One more starved xfloat pair: exact 45.1 fps vs approximate 49.4/47.9 (+4 to +9 %); with §10.2's
-  pair (+2.1 %) the approximate audio floats are worth ~+2 to +9 % fps when cores are scarce.
+- **On 2 vCPUs, giving the main thread one of the two to itself costs 28 % fps**, although its run-queue
+  wait drops to zero: the SPU slots, nativeFiber and the audio thread then share one core and the frame
+  waits for them. What this shows is narrower than it looks (REVIEW R17): **do not starve the other
+  frame-critical threads (SPU job work, nativeFiber) to give main a core.** It does not show that main
+  should not have an A78 of its own on the X6, where that would leave 3 A78 + 4 A55 for the rest, not one
+  core; the 3-vCPU arm is at the cap and inconclusive. The X6 test (§12) should compare main on cpu7 with
+  slots and nativeFiber on cpu4-6 against all of them on cpu4-7.
+- One more starved xfloat pair: exact 45.1 fps vs approximate 49.4/47.9 (+4 to +9 %). With §10.2's pair
+  (+2.1 %): **the mechanism is solid (the audio thread's CPU halves), the fps magnitude when starved is
+  not (+2 to +9 %, two estimates that disagree by more than either's size).**
 
-## 11. X6 projection and the 35 fps gate
+### 10.4 Second round: slots v2, hardened approximate audio floats, audio invariants (`ab_v2_1`) [M]
 
-**Inputs.** X6 run4 (pre-merge build, st020, no patch/DLC, CPU only), per frame at the window's clocks
-(big cores 1.5-1.9 GHz): pool 182.1, audio 32.0, main 28.3, nativeFiber 19.5, RSX FIFO walker 10.0,
-other PPU ~14, other host 10.0 = 298.6 ms; 13.9 fps; the phone was saturated (0.4 of 8 cores idle,
-~3.4 cores of other load incl. 45 % IRQ and a phone deep in swap).
-**X6/PC per-thread ratio** for continuously busy threads: audio 32.0/10.9 = 2.9 (pure lifted SPU code,
-the best proxy for SPU work), main 2.6, nativeFiber 3.2 (stages differ: st020 vs st018).
+Variant `v2` (pre-merge base + `research/spu-slots` v2 + `research/spu-xfloat` v2 on the MultiStream TUs +
+`research/audio-stats`), 20 segments from B+60: A/A, slots ABBA and xfloat ABBA with idle cores, then two
+ABBA blocks (the second BAAB) and an A/A pair on 2 vCPUs. Data: `docs/research/data/ab_v2_1.txt`.
 
-**Step by step** (ms CPU per frame on the X6; ranges carry the uncertainty):
+| arm | segments | fps | process CPU | pool | audio thread | audio blocks/s with data (of 187.5) |
+|---|---|---|---|---|---|---|
+| 16 vCPU, pool (A/A first) | 1, 2, 4, 5 | 59.6-59.9 | 66.7, 66.0, 64.9, 66.4 | 34.2, 41.5, 32.6, 33.6 | 12.0-14.2 | 187.4 (186.7) |
+| 16 vCPU, 6 slots v2 | 3, 6, 8, 9 | 58.7-60.0 | 53.4, 54.2, 53.8, 53.8 | 19.6-20.4 | 11.7-11.8 | 187.4 (183.8 in seg 3) |
+| 16 vCPU, slots + approx floats | 7, 10 | 60.0 | 48.9, 49.8 | 20.2-20.7 | **6.7-6.9** | 187.4 |
+| **2 vCPU, pool** | 11, 14, 16, 17, 19, 20 | 44.5-47.8 | 40.9-43.9 | 14.1-15.2 | 10.1-10.8 | **127-136** |
+| **2 vCPU, 6 slots v2** | 12, 13, 15, 18 | 45.2-46.1 | 42.3-43.6 | 10.1-12.1 | 11.2-11.5 | **140-144** |
 
-| Step | pool | audio (real-time) | main | nativeFiber | RSX | other | total | basis |
-|---|---|---|---|---|---|---|---|---|
-| run4 as measured | 182.1 | 32.0 | 28.3 | 19.5 | 10.0 | ~24 | 298.6 | [M] |
-| + merged PPU patch | 182 | 32 | 25.1 | 16.8 | 10 | 24 | 290 | [M x86 -11/-14 %], [E] same on ARM |
-| + 6 run slots | **33-59** (central 45) | 32 | 25.1 | 16.8 | 10 | 20 | **150-176** | PC slots pool 11.3 (starved) to 20.5 (idle cores) × 2.9 [E]; the X6's extra 4.4x/86 ms sys assumed gone [E] |
-| + approx. audio floats | 45 | **14** | 25.1 | 16.8 | 10 | 20 | **~131** (119-145) | [M] PC -55 % on that thread; ×0.45 [E] |
-| + PPU lifter work (VMX, flags, locals) | 45 | 14 | 18-21 | 9-12 | 10 | 17 | **~116** (101-133) | [E] §2, §9 #2-#3, not prototyped |
-| + SPU locals / job floats | 30-50 | 14 | 19.5 | 10.5 | 10 | 17 | ~111 (98-124) | [E], high risk for the job floats |
+- **Slots with idle cores, reproduced:** process -19 % (66.2 → 53.8 ms/frame, medians), pool -41 %,
+  sys -50 %, involuntary switches 670-1000 → 0. A/A at the start: 66.7 vs 66.0 (1 %).
+- **Slots when starved: no fps effect.** A least-squares fit with a time term over the ten 2-vCPU
+  segments gives **-0.30 fps (se 0.37, t -0.8)** for the slots, against a drift of +0.31 fps per segment
+  (the A/A pair at the end is 47.8/47.8 vs 44.5 at the start of the arm). So the PC cannot show an fps gain
+  for the slots when cores are scarce: §10.2's "+2.6 %" was drift (REVIEW R12, R15.1). What the slots do
+  change when starved: the pool's run-queue wait (220 → 50 ms/frame) and the audio thread gets ~8 % more
+  CPU, filling more audio blocks.
+- **Approximate audio floats, hardened (NaN/Inf-free):** the audio thread -42 % (11.8 → 6.8 ms/frame; the
+  unhardened v1 gave -55 %), process -8 %, and **the audio output is unchanged by every check that needs
+  no ears**: 187.4 blocks/s with data, 0 non-finite and 0 clipped samples, RMS 0.0126/0.0150 against
+  0.0125-0.0152 in the exact segments, peak 0.163-0.174 in both. (Shadow-mode counts: §10.5.)
+- **Audio does not keep real time when cores are scarce (REVIEW R18): on 2 vCPUs only 127-144 of the
+  187.5 blocks per second hold data** (the mixer clears a block after reading it, so an empty block in
+  battle is one the game did not write in time), with runs of 8 empty blocks. With idle cores every
+  block is filled. So the audio work is real-time work, not per-frame work, and a starved host simply
+  drops part of it.
+- Slot counters (v2): no task ever blocked; the valve fired 0-0.001 times per frame with idle cores and
+  0.003-0.006 per frame on 2 vCPUs (29 in the whole run); the mean queue wait was 1.6 ms (idle cores) and
+  5.2 ms (2 vCPU); the mean task run time 4.1 ms on 2 vCPU, so the adaptive threshold was 16 ms there.
 
-**From CPU to fps.** §10.3 shows that when cores are scarce the frame is bound by the combined throughput of
-the frame-critical threads, so fps ≈ (capacity − real-time load) / (frame-bound CPU per frame). Capacity
-measured on the saturated X6: 13.9 fps × 298.6 ms = **4.15 cores' worth** for the game; the audio thread is
-real-time (its cost per second, ~445 ms/s exact or ~200 approx., does not scale with fps).
+### 10.5 Shadow mode: how exact and approximate audio floats differ in battle (`ab_sh_1`) [M]
 
-| Package | frame-bound CPU (ms) | fps, game gets 4.15 cores | fps, one A78 kept for RSX (3.15) |
-|---|---|---|---|
-| measured changes only (merged patch + slots + approx. audio floats) | 117 (105-131) | **~34 (30-38)** | **~25 (22-28)** |
-| + PPU lifter work (estimated) | 102 (87-119) | ~39 (33-45) | ~29 (25-34) |
-| + SPU locals / job floats (estimated, risky) | 97 (84-110) | ~41 (36-47) | ~30 (27-35) |
+The MultiStream TUs built with `-DSPU_XFLOAT_SHADOW` (exact results returned, both forms counted), x86;
+counts from boot to the end of a 3-min battle window. Data: `docs/research/data/ab_sh_1.txt`.
 
-Further corrections that all point down: the window clocks were 1.5-1.9 GHz and fell to the 1.5 GHz cap
-by its end (sustained: about -5 to -10 %); the X6 numbers are from st020 and the PC ratios from st018;
-the main thread needs its own CPU plus waits inside each frame (at 35 fps it has 28.6 ms for 18-25 ms of
-CPU). One point up: the 3.4 cores of other load on the phone (swap, IRQ) may shrink with less memory
-pressure and in the APK's top-app cgroup.
+| op | lanes | differ | exact result in the extended range | extended-range operand | raw approx Inf/NaN (clamped in v2) | Inf×0-shaped |
+|---|---|---|---|---|---|---|
+| fa | 23.7 G | 3.1 % | 0.035 % | 0.034 % | 0.035 % | 0 |
+| fs | 22.3 G | 2.7 % | 0.0000 % | 0.0000 % | 0 | 0 |
+| fm | 20.6 G | 5.3 % | 0.003 % | 0.005 % | 0.003 % | 1,040 |
+| fma family | 38.7 G | 4.5 % | 0.006 % | 0.007 % | 0.004 % | 171,416 |
 
-**Go/no-go.**
-- **Gate as stated (≥ 35 fps CPU-only):** with what is measured here the central estimate is ~34 fps
-  (30-38), at the gate but not over it, and it rests on two estimated steps (the X6 magnitude of the slots,
-  and the X6 ratio of the audio change). **Not established; borderline.** It becomes likely (~39, 33-45)
-  only with the PPU lifter work (VMX lowering, flags, registers as locals), which is estimated, not
-  prototyped.
-- **Gate with a core kept for the RSX backend** (REVIEW R5; the real game needs it): ~25 fps (22-28) with
-  the measured changes, ~29 (25-34) with the lifter work, ~30 (27-35) with everything listed. **No-go** for
-  35 on current evidence. That is about the PS4-base port's ~28 fps with rendering, so on today's evidence
-  the PS3 base would not clearly beat it.
-- **Decision rule I propose:** port `research/spu-slots` + `research/spu-xfloat` (audio only) to the merged
-  tree, build for Android, and measure on the X6 when allowed (§12). If CPU-only battle reaches **≥ 32 fps**
-  with them, the lifter work (VMX lowering first, then flags/locals) is worth doing and the gate is in
-  reach; below ~28 fps, stop the PS3 base.
+- **The audio programs do use the SPU's extended range**, rarely but steadily (~0.03 % of `fa` results,
+  ~240 k lanes per 30 s across ops), plus Inf×0-shaped multiplies. Unhardened approximate floats (v1,
+  §10.2) turned every one of those into Inf/NaN; **the v2 clamp is necessary, not cosmetic** (REVIEW R14).
+- 3-5 % of lanes round differently (RN vs RZ, ≤ 1 ulp for fa/fs/fm; the unfused x86 fma can be far off
+  under cancellation, see the unit test); the extended-range lanes differ by the clamp (exact up to
+  ~6.8e38, approx 3.4e38).
+- At the output level the hardened mode was indistinguishable from exact (§10.4: blocks/s, non-finite,
+  clipping, RMS, peak). That and RPCS3 shipping approximate floats by default are the evidence; no
+  listening test and no offline replay were done.
+- Shadow mode doubles the float work, so in this run the audio thread filled only ~98 of 187.5 blocks/s even
+  with idle cores: a diagnostic build, not for fps.
+
+### 10.6 The locked `<build-host>` run (`rn_ab1`) [M]
+
+`<build-host>` (i7-10870H, 8C/16T, non-hybrid), under `flock -x`, the shared **pre-merge** base relinked with
+slots v1 and unhardened audio xfloat v1, st021 with patch+DLC, segments from B+20 (queued before round 2).
+Data: `docs/research/data/rn_ab1.txt`. During this run the host was **below the 60 fps cap even on all 16
+threads** (~49 fps with the pool; earlier locked runs of the same base reached 60.4), so here fps is the
+metric on all cores; the cause was not checked (a laptop warm from hours of NDK builds is the likely one).
+
+| arm | segments | fps | process CPU | pool | audio thread |
+|---|---|---|---|---|---|
+| 16 threads, pool (A/A first: 49.9, 48.9) | 1, 2, 4, 6, 8 | 48.1-49.9 | 93.6-97.0 | 49.1-51.5 | 15.3-15.6 |
+| 16 threads, 6 slots | 3, 5, 7 | 51.2-54.2 | 74.0-77.5 | 29.2-30.7 | 14.3-15.2 |
+| 16 threads, slots, approx audio floats (v1) | 9, 11, 13 | 51.6-52.6 | 73.8-74.2 | 30.0-30.7 | 11.8-12.2 |
+| 16 threads, slots, exact | 10, 12, 14 | 51.9-53.4 | 75.7-76.4 | 29.8-30.3 | 14.5-14.9 |
+| 2 threads (0,2) | 15 pool, 16 slots, 17 pool | 35.1, 40.2, 23.3 | 51.0, 44.6, 65.4 | | |
+
+- **Slots, CPU-bound on a non-hybrid 16-thread CPU: +3.9 fps (+8 %, se 0.74, t 5.2, time term fitted)**,
+  process CPU -21 %, pool -41 %, sys -37 %. So the slots do raise fps when the host is CPU-bound with many
+  hardware threads, the regime closest to the X6's 8 slow cores; on the local 2-vCPU arm they did not
+  (§10.4). The X6 size of the effect stays unmeasured.
+- **Approximate audio floats: the audio thread -19 % only** (14.7 → 12.0 ms/frame; -42 to -55 % locally on
+  st018), fps -0.1 (n.s.). The float share of the audio work depends on the scene/data (st021 with DLC
+  here), so the saving is 19-55 %; §11 uses that range.
+- **2 threads: the game stopped flipping** after segment 17 (pool mode at the time; the audio task kept
+  running) and stayed at 0 fps for segments 18-20. Not analysed; on the local PC no 2-vCPU segment ever
+  stalled (4 runs). Recorded as an open risk for starved hosts.
+
+## 11. X6 projection and the 35 fps gate (round 2: REVIEW R15, R16, R18)
+
+**What changed since round 1.** (1) The PC cannot show the slots' X6 effect: with idle cores they remove
+spin that grows into free cores, and when starved they change neither CPU nor fps (§10.4, t = -0.8); the
+X6's excess (pool 182 ms/frame, 86 of it sys) is a different mechanism (A55 placement, migrations, Android
+futex/yield cost, reclaim are the candidates) that only the phone can measure. (2) The audio is real-time
+work (§10.4): every block filled with idle cores, 68-77 % filled when starved. Round 1 modelled it as
+0.2 s/s; that was wrong.
+
+**Inputs.** X6 run4 (pre-merge, st020, no patch/DLC, CPU only) per frame at the window clocks (big cores
+1.5-1.9 GHz): pool 182.1, audio 32.0, main 28.3, nativeFiber 19.5, RSX FIFO walker 10.0, other ~24; 13.9 fps;
+4.15 cores' worth of CPU for the game (run4's top snapshot showed 0.4 of 8 cores idle, run3's 2.4: whether
+the A55s were saturated is not known, REVIEW R15.2). **X6/PC compute ratio** from the threads with fixed
+per-frame work: main 2.6, nativeFiber 3.2 (the audio thread's 2.9 is not a compute ratio if the X6 dropped
+audio blocks).
+
+**Audio, real time (R18).** On this PC, filling all 187.5 blocks/s costs 11.8 ms/frame × 60 = **0.71 s/s
+exact, 0.41 s/s with the hardened approximate floats** (st018; the approximate saving was only 19 % on
+`<build-host>`'s st021, §10.6). × 2.6-3.2 → **the X6 needs 1.8-2.3 A78-s/s exact, ~0.8-1.9 approximate** to keep
+real time. run4 gave the audio thread 0.445 s/s, so it most likely filled
+only ~20-25 % of the blocks [E: no audio counter in run4; the new X6 driver records it]. This is a fixed
+load of roughly one A78 even with approximate floats, independent of fps.
+
+**Model.** fps = min(main ceiling, (C − R) / F) × clock factor, with C = the game's CPU capacity (core-ms/s),
+R = the real-time audio load, F = frame-bound CPU per frame; validated on the starved PC (fps × CPU/frame ≈
+1.92 cores in every 2-vCPU arm). Main ceiling: main 25.1 ms/frame (merged PPU patch, [E]) at the PC's 89 %
+occupancy → 35.5 fps, ~32-34 at sustained clocks. Clock factor 0.90-0.95 (the cap fell to 1.5 GHz in both
+windows). C: 4150 measured (pessimistic: ~3.4 cores of other load incl. IRQ and swap) to 5000 (the APK,
+less background load); one A78 for the renderer: C − 1000.
+
+| Package (all [E] on the X6) | F (ms/frame) | R (s/s) | all cores | one A78 kept for RSX |
+|---|---|---|---|---|
+| merged patch only, exact audio, pool as today | 254 | 1.8-2.3 | ~7-12 | ~3-8 |
+| + slots: pool 142 (only the PC-starved -22 %) | 214 | 1.8-2.3 | ~8-15 | ~5-10 |
+| + slots: pool 33 (the X6 excess fully gone) | 105 | 1.8-2.3 | ~16-29 | ~7-20 |
+| **measured package: + approx. audio floats**, pool 142 → 33 | 214 → 105 | 0.8-1.9 | **~10-32** | **~5-29** |
+| + PPU lifter work (main -25 %, nativeFiber -40 %, other -15 %) | 196 → 90 | 0.8-1.9 | ~10-43 | ~6-34 |
+| + an audio DSP 2x cheaper (native or better lifted code) | 196 → 90 | 0.4-0.95 | ~15-43 (main-capped ~45) | ~10-38 |
+
+Bounds: low = pool 142, C = 4150, the high R, clock 0.90; high = pool 33, C = 5000, the low R, clock 0.95,
+then the main ceiling (~34 now, ~45 with the lifter work). Example, the measured package, high end with a
+renderer core: (4000 − 800) / 105 × 0.95 = 29.0.
+
+**Go/no-go (REVIEW R15 accepted, made stricter by R18).**
+- **Gate as stated (≥ 35 fps CPU-only, all cores): unlikely.** The measured package's band is ~10-32 and
+  its top needs the X6 pool excess to vanish completely; only the PPU lifter work plus a cheaper audio DSP
+  put 35 inside the band. Round 1's 30-38 was the optimistic half and left out the audio's real-time load.
+- **With one A78 kept for the renderer: no-go on current evidence** (~5-29, ~10-38 only with every
+  estimated change). That is below or at the PS4-base port's ~28 fps with rendering.
+- **The X6 measurement decides the slots step and the audio load** (`tools/x6_abrun.sh`, §12); nothing on
+  the PC can.
+
+**Decision rule (REVIEW R16, adopted).** On the X6, merged build with slots and approximate audio floats,
+**confined to cpu0-6** (3 A78 + 4 A55, one A78 left for the renderer), **median of ≥ 3 sustained 10-min
+runs**, and only counting runs where the **audio keeps real time (≥ 185 of 187.5 blocks/s with data)**:
+- **≥ 30 fps → go** (lifter work, then the RSX backend);
+- **24-30 → prototype the lifter work first** (VMX lowering, then flags/locals) and continue only if it
+  shows **≥ +15 % on the X6**;
+- **< 24 → stop the PS3 base.**
+- Report all-core alongside. The GPU (Adreno 710 at 720p; ARMSX3 is ~20 fps with rendering) can cap the
+  result regardless of the CPU (REVIEW R10, APK3's work).
 
 ## 12. Queued measurements
 
@@ -503,7 +619,9 @@ and their queued measurements. It runs unattended when it gets the lock; results
    `eng_abrun.sh` ABBA segments: pool vs slots 6, and xfloat 0/1, on all cores and on `taskset -c 0,1`.
 3. Android build of the same (`-DPORT_RECOMP_OPT=-O1;-g0 -DPORT_ANDROID_CPU=cortex-a78`).
 
-**X6 (only when the user allows):** `tools/x6_battle.sh` (now with the real window), with env
+**X6 (only when the user allows): `tools/x6_abrun.sh` (written, dry-run tested under mksh with a fake
+game, not run on the phone) and `tools/x6_abreport.py` implement the list below** (REVIEW R19). Earlier
+wording, kept for the record: `tools/x6_battle.sh` (now with the real window), with env
 `PS3RECOMP_SPU_TASK_SLOTS_CTL=/data/local/tmp/b4s/ps3/run/slots.ctl` and
 `PS3RECOMP_SPU_XFLOAT_CTL=.../xfloat.ctl` so one boot can alternate modes; record per segment:
 - `utime/stime`, `minflt/majflt`, `voluntary/nonvoluntary_ctxt_switches`, `schedstat` run delay per

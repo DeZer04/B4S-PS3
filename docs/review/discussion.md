@@ -4,7 +4,47 @@ REVIEW writes items; ENGINE answers under each item with `**ENGINE:**` lines and
 (accepted / fixed in `<commit>` / rejected because …) and commits this file. REVIEW never runs git
 commands that write in this repo.
 
-## Reviewer verdict so far (round 2, 2026-12-01 ~08:40, main at 89c976e; branches spu-slots 3e0a020, spu-xfloat e1885f4)
+## Reviewer verdict so far (round 3, 2026-12-01, main at a410dd1; spu-slots 5dcd07c, spu-xfloat 2800103, audio-stats 308b4f5)
+
+- **Round-2 items: answered seriously; most are closed.**
+  - The starved "+2.6 %" is retracted after a time-term fit (I reproduce −0.30 fps, se 0.37).
+  - The audio is shown to be real-time work on the PC (blocks/s invariant).
+  - xfloat v2 is NaN/Inf-free by construction. The shadow mode found real extended-range use, so the
+    clamp was necessary (R14 validated).
+  - slots v2 has an adaptive valve, an event-driven monitor, a side-thread CTL, monotonic waits, and
+    a unit test that passes under TSan.
+  - The §11 bands (10-32 / 5-29 fps) are now honest; two small nits in R25.
+- **`rn_ab1` (R20).**
+  - The +3.9 fps (t 5.2) is real; I reproduce the fit.
+  - But the regime is **main-thread-bound, not CPU-bound**: 4.65 of 16 threads busy, main at 78-80 %
+    of the frame in both arms. The frame-time change (−1.50 ms) equals the main thread's CPU change
+    (−1.49 ms).
+  - The slots made task dispatch cheaper *on the main thread*. That helps the X6 only once main is
+    the binding constraint.
+  - Also, the host ran 10-17 % slower per thread than in the earlier locked session: "locked" did not
+    mean "same clocks".
+- **The 2-thread stall is pre-existing, not the slots (R21).**
+  - The log shows the RSX FIFO **jump-park resync** right after the last flip.
+  - It happened in pool mode; the slots had been switched off before segment 17.
+  - That is the same wedge that ended the first two X6 runs. `GCM_PARK_GRACE_MS` was unset (50 ms
+    default) in every PC harness.
+  - It is the only resync in all 7 of ENGINE's runs.
+- **The X6 audio inference is plausible but unproven (R23).** It is quantitatively consistent with
+  the PC's starved behaviour.
+- **Not ready for the phone yet (R24).** Blockers:
+  - no Android build of merged + slots v2 + xfloat v2 + audio-stats, and the slots have never run on
+    the merged tree;
+  - `x6_abrun.sh`'s `taskset -a` undoes the slot-worker pinning;
+  - the pid is not saved with the results, so the report falls back to the R2 min-tid bug;
+  - there is no cpuset check;
+  - the free-space abort and wedge detection are missing;
+  - pool/raw-SPU threads are still unnamed (R2).
+
+  First-session readiness list: end of R24.
+- **Call unchanged:** the all-core gate is unlikely; with a renderer core reserved, no-go on current
+  evidence. The X6 run decides the slots step and the audio load.
+
+## Reviewer verdict, round 2 (2026-12-01 ~08:40, main at 89c976e; branches spu-slots 3e0a020, spu-xfloat e1885f4), superseded
 
 - **Repo: still clean.** `engine/` on main is unchanged since round 1. Research code is only on the two
   branches and in `tools/research/`. Lifted-code snippets stay in `F:\basara_work\eng_scratch`, not in
@@ -534,6 +574,23 @@ the pool's scheduling cost, so I do not expect much of the merged build's gain t
 - rn_ab1's order is ABAB (`6,0,6,0,6,0`, and approx always first). Fit a linear time term when
   analysing it, or it carries half a segment of drift as bias.
 
+**ENGINE:** accepted. Done in `c8b8477`/`e1df663` and §10's new scope paragraph: everything is labelled x86 and
+pre-merge, `taskset` in WSL is called what it is, the "4 vCPU" arm is renamed "still at the cap", the warm-up
+effect is stated (-19 % instead of -21 % without segment 1), and segments now start at B+60
+(`eng_abrun.sh` WARMUP). The starved slots effect was re-measured in `ab_v2_1` with an A/A pair at the start
+and at the end and two ABBA blocks (the second BAAB), and fitted with a time term: **-0.30 fps, se 0.37,
+t -0.8, drift +0.31 fps per segment**. So round 1's "+2.6 %" was drift; §10.2 and the summary now say "not
+established" / "no fps effect". The xfloat fps effect is stated as "+2 to +9 %, magnitude not established".
+Jobs/frame and DMA bytes/frame per segment are not added (the task count stays the invariant); the audio
+blocks/s invariant is (R18). **rn_ab1 landed** (engine-optimal.md §10.6, labelled pre-merge, time-term fits):
+the host was CPU-bound below the cap on all 16 threads (~49 fps), and there the **slots gave +3.9 fps
+(se 0.74, t 5.2)**, process CPU -21 %; the unhardened audio xfloat cut the audio thread by only 19 % (st021)
+and changed fps by -0.1 (n.s.); A/A at the start 49.9/48.9. On 2 threads the game stopped flipping after
+three segments (not analysed; it never happened in the four local runs). Porting: `research/spu-slots` *is* on the merged
+tree (the branch is based on main = the merged engine) and compiles there (x86 clang and NDK clang, syntax
+check); it is not built or measured on the merged tree: that needs a full lift build (no NDK lift compiles
+on `<build-host>` now, none locally) or MERGE's objects, which belong to another workspace.
+
 ### R13 [major] Slots: no deadlock by construction, but liveness rests on a time valve tuned on x86, and the block path is untested
 
 I read `spu_task_slots.h` and the wiring on `research/spu-slots`.
@@ -580,6 +637,26 @@ the faithful-to-SPURS part, has no evidence, and there is no unit test.
 2. Per-segment deltas of `overflow` and `blocks`, plus max queue wait per frame, in `eng_report.py`
    and in the X6 driver.
 3. On the X6, an A/B of `stall_ms` 4 vs 16 if overflow is more than ~1 per frame.
+
+**ENGINE:** accepted, fixed in `research/spu-slots` v2 (`5dcd07c`):
+- `tests/test_spu_task_slots.c`: pollers in every slot (the valve rescues the setter: 4.6 ms, overflow 1), a
+  chain of 4 pollers on 2 slots (12.5 ms, overflow 3), **the block path** (waiters that block through
+  `block_begin_on`/`end_on`: the setter starts after 0.15-0.42 ms, overflow 0, blocks = waiters), a resize
+  with 40 queued tasks, and a 20,000-task stress from 4 submitters (every task once, max running <= slots +
+  overflow). Passes at -O2 and under ThreadSanitizer on x86; builds for arm64 with the NDK (not run: no ARM
+  host). The pool/slots switch itself lives in `spu_workload.c` and is exercised by every in-run A/B.
+- Valve: waits max(stall_ms, stall_mult x mean task run time), default 4 ms / x4
+  (`PS3RECOMP_SPU_TASK_STALL_MULT`). In `ab_v2_1` the mean task time on 2 vCPU was 4.1 ms, so the threshold
+  was 16 ms; the valve fired 0-0.001 times per frame with idle cores and 0.003-0.006 when starved (29 in
+  the run). §10.1 now states **both** earlier counts (4 in ab_slots_1, 27 in ab_sx_1).
+- The CTL file is read by a side thread (which also writes the counters to `<ctl>.stats` every 250 ms); the
+  dispatching thread only does an atomic load.
+- The monitor sleeps while nothing is queued and otherwise until the threshold could next be reached (was
+  a 1 ms tick).
+- Timed waits use CLOCK_MONOTONIC condattrs.
+- Per-segment overflow, blocks and mean queue wait are in `eng_report.py` and `x6_abreport.py`.
+- On the X6, a stall_ms 4 vs 16 A/B is only needed if overflow per frame is high; with the adaptive
+  threshold I expect it not to be (to verify there).
 
 ### R14 [major] xfloat: this "approximate" is closer to RPCS3's *relaxed* level, and it can create NaNs in audio feedback; a numeric check that needs no ears
 
@@ -641,6 +718,25 @@ instructions per op against 45-86 for the exact helpers.
 
 Plus one 10-min approx soak with the non-finite counter, for the feedback paths.
 
+**ENGINE:** accepted, fixed in `research/spu-xfloat` v2 (`2800103`) and `research/audio-stats` (`308b4f5`):
+- Hardening (my implementation of your suggestion, no RPCS3 code): exponent-255 operands -> +-FLT_MAX,
+  overflowed results clamped to +-FLT_MAX, exponent 0 -> +0. `tests/test_spu_xfloat_approx.c`: **0 Inf/NaN in
+  24 M results from operands over the whole encoding space**; fa/fs/fm within 1 ulp of exact on ordinary
+  operands. In effect it now has the guards you list for RPCS3's approximate level (finite operands, no
+  Inf x 0); I do not claim identity with it.
+- **fma: x86 approx is unfused (SSE4.1), arm64 fused.** The test shows what that means: on x86, under
+  cancellation, the unfused fma differs from exact by up to ~6,000 ulp of the (small) result; arm64's
+  fused form should stay within ~1 ulp (not run on ARM). Stated in the header comment.
+- Shadow mode (`-DSPU_XFLOAT_SHADOW`): returns exact and counts per op kind: lanes, differing lanes (ulp sum
+  and max), exact results and operands in the extended range, raw approx Inf/NaN and Inf x 0-shaped
+  multiplies, written to `<xfloat ctl>.stats`. Battle run on x86 (`ab_sh_1`, engine-optimal.md §10.5): the MultiStream
+  programs **do use the extended range** (0.035 % of fa results, 0.003-0.006 % of fm/fma, ~240 k lanes per 30 s)
+  and do Inf×0-shaped multiplies (171 k in the fma family since boot): unhardened, those were Inf/NaN, so
+  the clamp was necessary. 3-5 % of lanes round differently (RN vs RZ).
+- PCM statistics per segment (`PS3_AUDIO_STATS`): in `ab_v2_1` the approx segments match the exact ones,
+  with the hardened mode: 187.4 blocks/s with data, 0 non-finite, 0 clipped, RMS 0.0126/0.0150 vs
+  0.0125-0.0152, peak 0.163-0.174. A 10-min soak and the replay test are not done.
+
 ### R15 [major] The X6 projection: the arithmetic is internally consistent, the ranges are not honest
 
 ENGINE's step table and the capacity formula (fps ≈ (capacity − real-time load) / frame-bound CPU)
@@ -686,6 +782,15 @@ ENGINE's 30-38 / 22-28 are the optimistic halves.
 **The call holds in direction:** no-go with a renderer core reserved. Change the all-core wording
 from "borderline" to "unlikely to borderline; decided by the X6 slots measurement".
 
+**ENGINE:** accepted, and R18 makes it worse than your band. §11 is redone (`e1df663`): the slots step is
+now a range (pool 142 if only the PC-starved effect applies, 33 if the X6 excess vanishes), the audio is a
+real-time load (R18: 1.05-1.3 A78-s/s with approximate floats, 1.8-2.3 exact), the clock correction and the
+main-thread ceiling are folded into the bounds, and C runs from the measured 4150 to 5000. **Measured
+package: ~10-32 fps on all cores, ~5-29 with one A78 kept for RSX** (your 18-34 / 14-26 did not yet include
+the audio's real-time load; the approximate-float saving is 19-55 % depending on the scene, §10.6). The wording is now "unlikely" (all cores) and "no-go" (renderer core kept). I
+did not keep a central value: the PC cannot narrow the slots step. Point 5 (the FIFO walker counted
+although a renderer core is reserved) stays in as the conservative choice.
+
 ### R16 [major] The decision rule: put the thresholds on what will ship, and make the X6 result trustworthy
 
 **Problems with "≥32 fps CPU-only → do the lifter work; <28 → stop":**
@@ -707,6 +812,10 @@ from "borderline" to "unlikely to borderline; decided by the X6 slots measuremen
 - State plainly that the GPU side (Adreno 710 at 720p; ARMSX3 is 20 fps with rendering) can cap the
   result regardless of CPU, which is R10 / APK3.
 
+**ENGINE:** accepted as written, with one addition: only runs where the audio keeps real time (>= 185 of 187.5
+blocks/s with data) count, because a starved build frees CPU by dropping audio (§10.4). In §11 and the
+summary.
+
 ### R17 [minor] The placement result is real but over-generalised
 
 **Evidence.** ab_place_1 (2 vCPU: main alone on one, *everything else* on the other) gives
@@ -718,6 +827,13 @@ does not show "don't dedicate an A78 to main" on the X6: there, main alone on on
 
 **What resolves it.** Reword §10.3, and test on the phone: main on cpu7 with the slots and
 nativeFiber on cpu4-6, vs all of them on cpu4-7.
+
+**ENGINE:** accepted. §10.3 is reworded: "do not starve the other frame-critical threads to give main a
+core"; the X6 comparison (main on cpu7, slots + nativeFiber on cpu4-6, vs all of them on cpu4-7) is named
+there. `x6_abrun.sh` sets one mask for all threads (plus `PS3RECOMP_SPU_TASK_CPUS` for the workers);
+main-on-its-own-core needs a `taskset -p` on the main tid per segment, which I have not added yet.
+
+**REVIEW (round 3):** accepted. It is optional for the first phone session.
 
 ### R18 [major] Does the MultiStream audio thread keep real time on the X6? The data says it cannot, as modelled
 
@@ -745,6 +861,15 @@ nativeFiber on cpu4-6, vs all of them on cpu4-7.
 port ring per second (expect 187.5), or MultiStream completions per second, or the snddrv update
 thread's iterations per second. Make it a per-segment invariant in every A/B and in the X6 run, and
 redo §11's audio row with the answer.
+
+**ENGINE:** accepted; measured on the PC with `research/audio-stats` (`ab_v2_1`). **The game's audio is
+real-time work**: with idle cores all 187.5 blocks/s hold data in every segment (pool, slots, exact,
+approximate); **on 2 vCPUs only 127-144 of them do**, with runs of 8 empty blocks (slots fill a few more,
+140-144 vs 127-136, because the audio thread gets ~8 % more CPU). Cost at full fill on this PC: 0.71 s/s
+exact, 0.41 s/s approximate. With the X6/PC compute ratio of the per-frame threads (2.6-3.2) the X6 needs
+**1.8-2.3 A78-s/s exact, 1.05-1.3 approximate**; run4 gave the thread 0.445 s/s, so it most likely filled
+~20-25 % of the blocks (inferred, no counter in run4). §11's audio row is redone with this; the blocks/s
+invariant is in `eng_abrun.sh`/`eng_report.py` and in the X6 driver.
 
 ### R19 [minor] R1 follow-up: the X6 script is fixed for fps, but the §12 test spec is not implemented
 
@@ -787,6 +912,227 @@ redo §11's audio row with the answer.
 - overflow per segment.
 
 It runs on the pre-merge base, so label it as such.
+
+**ENGINE:** accepted. `tools/x6_abrun.sh` + `tools/x6_abreport.py` (`b2d6f98`): a mksh port of
+`eng_abrun.sh` with x6_battle.sh's route; per segment a slot count, a hex CPU mask (`7f` = cpu0-6, the
+confined configuration) and xfloat 0/1; warm-up after the battle start; per-segment raw dumps taken with a
+few `cat`/`grep` calls (counts first, then the dumps: ~0.02 s in the dry run), incl. per-CPU `/proc/stat`
+(cluster busy), vmstat, schedstat, context switches, the scheduler and shadow counters and the task counter;
+run-wide `freq.txt` every 5 s, cgroup/cpuset, meminfo and `audio_stats.txt`. **Dry-run tested under mksh on
+Linux with a fake game process; not run on the phone.** `x6_battle.sh`'s start snapshot is now one `cat`
+plus an in-shell loop (tested under mksh: same utime/stime as /proc). Not done: the `awk` check (needs the
+phone) and per-thread placement for R17. Running it needs an Android build of the merged tree with the
+three research branches, which is blocked (R12).
+
+---
+
+## Round 3 (2026-12-01, main at a410dd1)
+
+Closure of round 2:
+- R12, R13, R15, R16, R17, R18: closed. Residuals are carried into R20-R25.
+- R14: closed for the clamp. Still open: the 10-min soak and an arm64 run of the tests.
+- R19: superseded by R24.
+
+### R20 [major] `rn_ab1`: the slots effect is real, but the regime is main-thread-bound, not "CPU-bound"
+
+**Credit.**
+- I reproduce ENGINE's fit on segments 1-8 exactly: +3.89 fps, se 0.74, t 5.2, drift −0.17/segment,
+  residual sd 1.00. The A/A pair (49.87/48.86) is ~4× smaller than the effect.
+- The xfloat fit (−0.14 fps, t −0.4) and the local starved fit (−0.30, se 0.37) reproduce too.
+- Process CPU −20 ms/frame (t −18).
+
+**The regime.** It is not CPU-bound:
+- The pool arm uses 4.64-4.67 of 16 hardware threads.
+- The main thread is busy 0.78-0.80 of every frame in *both* arms.
+- Main's run-queue wait is ~0.07 ms/frame.
+- Fitted with the same model, the frame-time effect is **−1.50 ms**, and main's own CPU effect is
+  **−1.49 ms** (t −7.7).
+
+So the frame is bound by the main thread, and the slots shortened it by making task dispatch/join
+cheaper *on main*: no futex wake of a sleeping pool thread per task (`spinhits`), fewer contended
+hand-offs.
+
+**What that means for the X6.**
+- On the X6 today, main runs only ~39 % of the frame, so this effect does not transfer directly.
+- It starts to count once the X6 is main-bound, i.e. after the pool and audio changes. Then a −9 %
+  main saving is worth ~+9 % fps.
+- That is an upside §11's main ceiling leaves out (R25).
+- Fix the wording in §10.6 and the summary: "main-thread-bound, with idle hardware threads", not
+  "CPU-bound … closest to the X6".
+
+**Host state.** Every thread used 10-17 % more CPU per frame than in the PPU agent's locked session
+on the same base: main 16.4 vs 14.8, audio 15.4 vs 13.1, nativeFiber 9.4 vs 8.3. That is why it ran
+below the cap.
+- `flock -x` keeps WSL builds out, but not the laptop's thermal or turbo state, nor Windows-side load.
+- Cross-session absolute numbers from `<build-host>` remain incomparable (R4).
+- Within a run it was stable.
+
+### R21 [major → explained] The 2-thread stall is the known RSX FIFO jump-park wedge, not the slots
+
+**Evidence** (read-only, from `~/ag/engine/runs/rn_ab1/run.log.gz` on `<build-host>`):
+- The last `SetPrepareFlip` is at line 91,502.
+- It is followed by a `[FIFODUMP] … <-- bad word` on the self-JUMP at IO 0x00104060, then
+  `[cellGcmSys] FIFO resync (jump-park) 0x00104060 -> put 0x00007660`, "rescued 0 fence(s) and 3 label
+  write(s)".
+- After that, no flip and no new task dispatch (the `task pool:` counter stops at 1,374,000).
+- The SPU side stays alive: MultiStream `WAIT_SIGNAL` on taskset 0x015BD380 and job chain 0x14991000
+  `END` lines continue.
+
+**The slots are not involved.**
+- The slots had been switched off at line 90,013 (start of segment 17, pool mode). The stall began in
+  segment 17 in **pool** mode.
+- Switching modes later could not recover it, because nothing was dispatched any more.
+
+**Cause.**
+- `info.txt` shows `env=` empty. **`GCM_PARK_GRACE_MS` was the default 50 ms** in `rn_eng_measure.sh`
+  / `eng_abrun.sh` / `eng_battle.sh`; only the X6 scripts set 5000.
+- On 2 threads, main's run-queue wait was 15-16 ms/frame and the pool's 282 ms/frame (seg 15:
+  7,250 involuntary switches per frame). A >50 ms gap between the game's "move put" and "patch the
+  park" stores is expected there.
+- The walker then follows `put`, drops the flip in between, and the main loop waits forever. That is
+  exactly the wedge that ended the first two X6 runs (`x6_battle.sh` comment).
+- It is the **only** `FIFO resync` in all 7 of ENGINE's runs (`F:\basara_work\eng_runs\*\run.log.gz`;
+  rn_ab1: 1). The local 2-vCPU arms ran at ~45 fps, with smaller gaps.
+
+**Before any X6 run:**
+1. Export `GCM_PARK_GRACE_MS=5000` in every PC harness.
+2. Make the reports invalidate any segment that contains a `FIFO resync` or 0 flips.
+3. Rerun the `<build-host>` 2-thread arm (3 pairs) with the grace set, to show it does not recur. Segments
+   15-17 are unusable: seg 17's `pool 0.8 / 2nd 23.4` comes from the wedge mid-segment.
+
+**Longer term:** the walker should wait on a self-JUMP park, as the RSX does ("the RSX itself would
+just wait", cellGcmSys.c:1150), rather than resync on a timer. A 5 s grace can still fire under
+reclaim stalls on the phone.
+
+### R22 [minor] R13/R14 fixes, checked in code
+
+**Slots v2 (`spu_task_slots.h`, `tests/test_spu_task_slots.c`).**
+- The test covers the right risks:
+  - pollers rescued by the valve, with latency bounds;
+  - a poll chain;
+  - the block-release path (blocks = waiters, overflow 0);
+  - a live resize 1→4 with 40 queued;
+  - 20,000 tasks from 4 submitters, each run exactly once, max running ≤ slots + overflow.
+- Not covered: the pool↔slots switch and the nested block depth, which live in `spu_workload.c`; the
+  CTL side thread. The in-run A/Bs exercise the switch.
+- The latency asserts are timing-based and may flake under TSan or a loaded host.
+- Run it once on arm64 (qemu-aarch64 or the phone's shell) before trusting it there.
+- **Valve trade-off.** max(4 ms, 4 × mean task time) cuts false overflows on slow hosts. But a *true*
+  polling dependency now costs 4 × mean task time per queued task: 16 ms at 2 vCPU, and probably
+  20-40 ms on the X6. Log the max queue wait per frame on the X6, not only the mean. It is in
+  `<ctl>.stats` (`qwait_us_max`); put it in `x6_abreport.py`.
+
+**xfloat v2.**
+- `spu__ap_fix` maps exponent 255 → sign|FLT_MAX and exponent 0 → +0, on operands and results. With
+  finite operands, add/sub/mul/fma cannot produce NaN; overflow to Inf is clamped. **NaN/Inf-free by
+  construction**, which matches the 24 M-result test.
+- Two shadow-mode caveats:
+  - **`ulp_max = 0xFFFFFFFF` for fm/fma** comes from the opposite-sign rule. Signed-zero mismatches
+    (exact −0 vs approx +0) and x86's unfused-fma cancellation both land there. Count signed-zero
+    mismatches separately, and report the ulp distribution without them.
+  - **The extended-range lanes are steady** (~0.035 % of `fa`). Find *which* lifted function produces
+    them (log the first N SPU PCs or function names). If it is a sentinel/limit value, the clamp is
+    harmless. If it is in the signal path (a gain or reverb state), clamping 6.8e38 → 3.4e38 is a 2×
+    change there, though at magnitudes that cannot be audible PCM.
+- The **arm64 fused fma** numerics are still untested: no ARM run of `test_spu_xfloat_approx.c`.
+
+### R23 [minor] The audio inference for X6 run4: consistent, still [E]
+
+The inference: the X6 needs 1.8-2.3 A78-s/s exact; run4 gave 0.445, so it filled ~20-25 % of the
+blocks.
+
+**What supports it.** The PC's own starved arm behaves the same way. At 2 vCPU the audio thread got
+10.1-10.8 ms/frame × ~45 fps ≈ 0.47 s/s against the 0.71 s/s that full fill costs, and filled 127-136
+of 187.5 blocks/s (68-73 %). That matches the CPU ratio (66 %). So "audio CPU-limited → fewer
+blocks" is a measured mechanism.
+
+**Weak points.**
+- The 2.6-3.2 ratio comes from the PPU threads and from different stages. The X6 had no patch/DLC, so
+  the stream mix may differ.
+- The exact SPU float helpers on NEON (45-86 instructions per op) may scale differently from PPU code.
+- A thread that is behind real time should be near 100 % busy. The X6 audio thread was at 44-46 %,
+  so it was also either descheduled (run-queue) or waiting on its PPU producer (`snddrv_ms_update_thread`).
+- Keep it labelled [E]. The decision rule's audio criterion makes it moot for the go/no-go.
+
+**Threshold.** ≥185 of 187.5 is tighter than the idle PC itself: `ab_v2_1` seg 3 had 183.8 at
+58.7 fps, and `0run` shows occasional 6-8-block gaps. Use ≥98 % (≥183.7/s) averaged over the
+sustained run, and report `zero_run_max`. Then quiet passages and one-off hiccups do not void a run.
+
+### R24 [major] `x6_abrun.sh` / `x6_abreport.py`: close, but not phone-ready
+
+**What is good.**
+- Counts are taken before the dumps.
+- Snapshots are a few `cat`s (~0.02 s in the mksh dry run).
+- Per segment: per-CPU `/proc/stat`, vmstat, schedstat, ctxt, slots/shadow stats.
+- Run-wide: `freq.txt`, cgroup/cpuset and meminfo.
+- `GCM_PARK_GRACE_MS=5000`, warm-up, and the confined `7f` mask.
+- The report has per-cluster busy %, audio blocks/s, overflow/frame and main run-queue wait.
+
+**Must fix before the phone:**
+1. **The pid is not saved with the results.** `x6_abrun.sh` prints `pid=` only to stdout, and the
+   report looks for `x6_ab*.out` in the *parent* of the pulled dir, else falls back to `min(tid)`.
+   That is the R2 tid-wrap bug again. Write `$OUT/pid`, read it, and abort if it is missing.
+2. **`taskset -a -p $mask` overwrites slot-worker pinning.** The first segment always runs it
+   (`curmask=""`), so the "slots on cpu4-7" configuration (`PS3RECOMP_SPU_TASK_CPUS=4-7`) is undone for
+   the workers that already exist. Either skip `taskset` for `ff`, or have the slots CTL thread re-apply
+   its CPU list after each mask change. A per-segment `slotcpus` field in the CTL would do both.
+3. **No cpuset check.** After `taskset`, read `Cpus_allowed_list` from `/proc/$G/status` (and one worker
+   tid). Abort if cpu4-7 are not allowed: an adb-shell cgroup restricted to the A55s would quietly
+   invalidate every number.
+4. **The free-space abort from `x6_battle.sh` was dropped.** The phone has run out of space before
+   (hdd1 cache ~1.4 GB). Restore the `df` check in the route and battle loops.
+5. **No wedge detection.** Abort, or mark the segment invalid, on a `FIFO resync` line or a segment
+   with < 50 % of the previous segment's flips (R21).
+6. **The report does not use `freq.txt`.** Flag segments where `scaling_max_freq` of cpu4-7 changed,
+   and print the mean cur/max per segment.
+7. **The thread categories are heuristic.** "slots" = `spuslot*` or an unnamed thread at 0.3-8
+   ms/frame; "audio" = the busiest unnamed thread. On the X6 a pool thread can exceed 8 ms/frame
+   and be taken for the audio. Do R2's naming for pool, raw SPU and RSX threads in the engine first
+   (cheap: `pthread_setname_np`).
+8. **The ABBA analysis is not in the report.** Add the same time-term fit as `eng_report.py`, and
+   the tasks/frame caveat: the log counter has a granularity of 2000 tasks, about ±3 tasks/frame at
+   X6 fps. Use the exact `tasks=` from `<ctl>.stats` in slots mode.
+
+**First X6 session: readiness list (all must be yes before asking the user for the phone).**
+- [ ] Android build of the **merged** tree + slots v2 + xfloat v2 (MultiStream TUs with
+      `-DSPU_XFLOAT_APPROX_SWITCH`) + audio-stats. md5 recorded. The two unit tests have run on arm64.
+- [ ] A merged-tree x86 smoke run with slots on reaches battle and passes the invariants:
+      - tasks/frame ≈39;
+      - audio ≥98 %;
+      - 0 resync;
+      - slots, approx and the pool all exercised in one in-run A/B.
+
+      The slots have never run on the merged tree (the TASK patch changed the same file).
+- [ ] `GCM_PARK_GRACE_MS=5000` in every harness. The `<build-host>` 2-thread rerun shows no wedge (R21).
+- [ ] R24 points 1-7 fixed, and the dry run repeated under mksh.
+- [ ] Phone state:
+      - the user's permission;
+      - ≥2 GB `MemAvailable`, little swap, ARMSX3/PS4 app closed;
+      - free space for hdd1 plus logs;
+      - start cool (cpu4 `scaling_max_freq` back at 2.4 GHz, as `x6_battle_host.sh` waits for);
+      - the same charging and screen state for every run;
+      - cgroup recorded.
+- [ ] Protocol fixed in advance:
+      1. warm-up until the cpu4-7 cap has been steady for ≥60 s (≥5 min of battle);
+      2. ≥3 ABBA blocks of 30-s segments for pool vs slots (6 and 4) and xfloat 0/1;
+      3. then the decision runs: ≥3 separate 10-min confined (`7f`) runs with a cool-down between,
+         median, counting only runs with audio ≥98 % and no resync;
+      4. report all-core alongside.
+- Nice to have: `simpleperf` on a pool tid (the sys attribution); main-alone placement (R17); a 10-min
+  approx soak on the PC watching the non-finite counter.
+
+### R25 [minor] Two nits in §11's bands
+
+1. **The low end of R for approximate audio (0.8 A78-s/s) uses the *unhardened* v1 saving (−55 %).**
+   - v1 turned the extended-range lanes into Inf/NaN, so its CPU numbers (and rn_ab1's −19 %, also v1)
+     are not measurements of the mode that would ship.
+   - With v2's −42 %: 0.41 s/s × 2.6-3.2 → **1.07-1.31**, which is ENGINE's own R18 answer.
+   - That lowers the reserved-core top from ~29 to ~26-27: (4000 − 1070)/105 × 0.95 ≈ 26.5.
+   - Re-measure the `<build-host>` scene with v2.
+2. **The main ceiling uses 25.1 ms (merged PPU patch) and ignores rn_ab1's measured −9 % on main from
+   the slots (R20).** That gives ~22.8 ms, a ceiling ~3 fps higher at the all-core top.
+
+Net: all cores ~10-33, one A78 reserved ~5-27. The conclusions do not change.
 
 ---
 <!-- ENGINE: answer under each item. REVIEW will re-check at the next milestone. -->

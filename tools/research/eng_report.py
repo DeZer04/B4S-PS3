@@ -142,6 +142,55 @@ def ab(a_dirs, b_dirs):
               " ".join("%.2f" % v for v in vb), mb / ma if ma else 0))
 
 
+def kv(line):
+    return dict(p.split("=", 1) for p in line.split() if "=" in p)
+
+
+def extras(d, flips):
+    """Per-segment invariants written by eng_abrun.sh: audio (PS3_AUDIO_STATS lines inside the window),
+    slot scheduler counter deltas per frame, shadow xfloat counter deltas."""
+    out = {}
+    wp = os.path.join(d, "window.txt")
+    ap = os.path.join(d, "..", "audio_stats.txt")
+    if os.path.exists(wp) and os.path.exists(ap):
+        u0, u1 = (float(x) for x in open(wp).read().split())
+        rows = [kv(l) for l in open(ap) if l.startswith("t=")]
+        rows = [r for r in rows if u0 + 1.0 <= float(r["t"]) <= u1]   # whole seconds inside the window
+        if rows:
+            n = len(rows)
+            out["audio_blocks_s"] = sum(int(r["blocks"]) for r in rows) / n
+            out["audio_nz_s"] = sum(int(r["nz_blocks"]) for r in rows) / n
+            out["audio_nonfinite"] = sum(int(r["nonfinite"]) for r in rows)
+            out["audio_clipped"] = sum(int(r["clipped"]) for r in rows)
+            out["audio_rms"] = (sum(float(r["rms"]) ** 2 for r in rows) / n) ** 0.5
+            out["audio_peak"] = max(float(r["peak"]) for r in rows)
+            out["audio_zero_run"] = max(int(r["zero_run_max"]) for r in rows)
+    s0, s1 = os.path.join(d, "slots0.txt"), os.path.join(d, "slots1.txt")
+    if os.path.exists(s0) and os.path.exists(s1):
+        a, b = kv(open(s0).read()), kv(open(s1).read())
+        for k in ("overflow", "blocks", "queued", "direct"):
+            if k in a and k in b:
+                out["slots_%s_per_frame" % k] = (int(b[k]) - int(a[k])) / float(flips)
+        if "qwait_us_total" in a and "queued" in a:
+            dq = int(b["queued"]) - int(a["queued"])
+            out["slots_qwait_us_mean"] = (int(b["qwait_us_total"]) - int(a["qwait_us_total"])) / dq if dq > 0 else 0.0
+        for k in ("task_us_avg", "stall_us", "qwait_us_max"):
+            if k in b:
+                out["slots_" + k] = int(b[k])
+    x0, x1 = os.path.join(d, "xf0.txt"), os.path.join(d, "xf1.txt")
+    if os.path.exists(x0) and os.path.exists(x1):
+        A = {l.split()[0]: kv(l) for l in open(x0) if l.strip() and not l.startswith("site ")}
+        B = {l.split()[0]: kv(l) for l in open(x1) if l.strip() and not l.startswith("site ")}
+        for op in B:
+            if op in A:
+                for k in ("lanes", "differ", "exact_ext", "in_ext", "approx_nonfinite_raw", "inf_times_zero",
+                          "signed_zero", "opposite_sign"):
+                    if k in B[op] and k in A[op]:
+                        out["shadow_%s_%s" % (op, k)] = int(B[op][k]) - int(A[op][k])
+                out["shadow_%s_ulp_max" % op] = int(B[op]["ulp_max"])
+    return out
+
+
 def table(dirs):
     """One line per run/segment: fps, process CPU, and the main thread, the pool and the two busiest others."""
     print("%-24s %6s %6s %5s %6s %6s %6s %6s %6s %7s %6s %6s" % ("segment", "fps", "proc", "sys", "pool", "p.inv", "p.rqw",
@@ -157,6 +206,21 @@ def table(dirs):
             os.path.basename(d.rstrip("/"))[:24], x["fps"], x["proc"]["ut"] + x["proc"]["st"], x["proc"]["st"],
             pool["ut"] + pool["st"], pool["inv"], pool["wait"], main["ut"] + main["st"], main["wait"], o[0], o[1], x["tpf"]))
     print("(ms CPU per frame; p.inv = pool involuntary switches/frame; rqw = run-queue wait ms/frame; t/f = SPU tasks/frame)")
+    ex = [(os.path.basename(d.rstrip("/"))[:24], extras(d, analyse(d)["flips"])) for d in dirs]
+    if any(e for _, e in ex):
+        print("%-24s %7s %7s %6s %6s %7s %6s %6s %7s %7s %7s" % ("segment", "aud.b/s", "aud.nz/s", "nonfin", "clip",
+              "rms", "peak", "0run", "ovf/f", "blk/f", "qwait"))
+        for name, e in ex:
+            g = lambda k, f="%.1f": (f % e[k]) if k in e else "-"
+            print("%-24s %7s %7s %6s %6s %7s %6s %6s %7s %7s %7s" % (name, g("audio_blocks_s"), g("audio_nz_s"),
+                  g("audio_nonfinite", "%d"), g("audio_clipped", "%d"), g("audio_rms", "%.4f"), g("audio_peak", "%.3f"),
+                  g("audio_zero_run", "%d"), g("slots_overflow_per_frame", "%.3f"), g("slots_blocks_per_frame", "%.3f"),
+                  g("slots_qwait_us_mean", "%.0f")))
+        print("(audio: port blocks/s consumed and with data, real time = 187.5 per port; ovf/f, blk/f = slot valve "
+              "and blocking-wait releases per frame; qwait = mean queue wait in us)")
+        sh = [(n, e) for n, e in ex if any(k.startswith("shadow_") and k.endswith("_lanes") and e[k] for k in e)]
+        for name, e in sh:
+            print("shadow %s: " % name + " ".join("%s=%s" % (k[7:], e[k]) for k in sorted(e) if k.startswith("shadow_")))
 
 
 if __name__ == "__main__":
