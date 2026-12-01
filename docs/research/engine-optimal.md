@@ -245,6 +245,12 @@ SPU tasks per frame stayed at 38-39.4 in every segment (the work is the same).
   tasks' run-queue wait falls from 85 to 22-25 ms/frame** (they wait in the slot queue instead).
 - So the slots remove the spin and the scheduler churn; they do not make the SPU work itself cheaper
   (~15 ms/frame of real job work on this PC).
+- Scheduler counters at the end of the run (`task pool: ... slots=6 direct=43367 queued=234036
+  overflow=4 blocks=0`): most tasks were taken by the worker that finished the previous one (no
+  hand-off), **no job-runner task ever blocked** in a channel wait or WAIT_SIGNAL, and the stall monitor
+  had to start a task past the limit only 4 times in ~4 minutes of slot segments. So the bounded model fits
+  this workload; the safety valve is there for other titles.
+- Summary tables: `docs/research/data/ab_slots_1.txt`.
 
 ## 3. Compile strategy
 
