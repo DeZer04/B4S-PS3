@@ -105,9 +105,11 @@ if [ $INB = 1 ]; then
     if [ -n "$slotmask" ]; then   # taskset -a above also re-masked the slot workers: put them back
       for t in /proc/$G/task/*; do case "$(cat $t/comm 2>/dev/null)" in spuslot*) taskset -p $slotmask ${t##*/} > /dev/null 2>&1;; esac; done
     fi
-    allowed=$(grep Cpus_allowed_list /proc/$G/status | cut -f2)
-    echo "seg=$i mode=$mode mask=$mask xf=$xf slotmask=$slotmask allowed=$allowed" > $D/info
+    allowed=$(grep Cpus_allowed_list /proc/$G/status | cut -f2); wallowed=""
+    for t in /proc/$G/task/*; do case "$(cat $t/comm 2>/dev/null)" in spuslot*) wallowed=$(grep Cpus_allowed_list $t/status | cut -f2); break;; esac; done
+    echo "seg=$i mode=$mode mask=$mask xf=$xf slotmask=$slotmask allowed=$allowed wallowed=$wallowed" > $D/info
     if [ "$mask" != "0f" ] && ! bigok "$allowed"; then echo "abort: cpu4-7 not allowed for the game (Cpus_allowed_list $allowed)"; break; fi
+    if [ "$mask" != "0f" ] && [ -n "$wallowed" ] && ! bigok "$wallowed"; then echo "abort: cpu4-7 not allowed for a slot worker (Cpus_allowed_list $wallowed)"; break; fi
     sleep 4
     kill -0 $G 2>/dev/null || { echo "game gone before segment $i"; break; }
     snap $D 0
