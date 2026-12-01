@@ -264,8 +264,11 @@ SPU tasks per frame stayed at 38-39.4 in every segment (the work is the same).
 - **What runs in battle** [M, logs]: ~39 SPURS tasks per frame, all of them the MT Framework job runner
   (`spu_execute2_task`, image `spu_76bc0d5c...`, taskset 0x14989C80), plus job-chain jobs (physics) and the
   MultiStream audio programs on a raw SPU thread (`spu_3cf4c9b0...` DSP, `mstreami3dl2`, `flashatrac`).
-  The ~1,150 zlib inflate tasks are a loading workload; none run in the battle window, so a native
-  inflate (host zlib/libdeflate) would shorten loads, not battle frames.
+  Every task dispatched in a verbose battle log (`recomp/runs/prof_join3.log`, 1,491 dispatches over 36
+  frames) is that one job-runner image; the embedded zlib SPU programs are not dispatched as tasks in
+  battle. What the runner's jobs do (physics, animation, possibly inflate jobs) is not visible at this
+  level. A native inflate (host zlib/libdeflate) is therefore a loading-time candidate, not a battle one,
+  unless a profile shows inflate inside the runner.
 - **Scheduling/HLE overhead** is the big item and is addressed by the slots (§10.1).
 - **SPU float exactness.** The lifter emits one helper per SPU float op. The exact helpers reproduce the
   SPU's truncation rounding and extended range: compiled alone for arm64 (NDK clang 19 -O2, `-mcpu=cortex-a78`)
