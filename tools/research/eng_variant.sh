@@ -2,6 +2,8 @@
 # Build an A/B variant of the local base binary without touching ~/b4s: recompile only the runtime TUs whose
 # source differs, put them into a copy of the runtime archive (or swap the object in the link line), relink.
 #   eng_variant.sh NAME PATCH     PATCH: a unified diff against the runtime tree (paths a/<rel> b/<rel>, -p1)
+# EXTRA_TUS=<regex> EXTRA_DEFS="-D..." also rebuild the build's other TUs whose source path matches (e.g. the
+# lifted SPU programs in generated_spu/, spujobs/, flashpic/) against the variant's headers, with EXTRA_DEFS.
 # Result: ~/eng/var/NAME/MyGameRecomp. Only .c/.cpp files and headers that no lifted chunk includes may change
 # (a header change recompiles the runtime TUs that include it; the lift itself is reused as built).
 set -e
@@ -23,6 +25,17 @@ done
 tus=$(echo $tus | tr ' ' '\n' | sort -u)
 cp $BD/ps3recomp_sdk/libps3recomp_runtime.a $V/libps3recomp_runtime.a
 LINK=$(tail -1 $CMDS)
+if [ -n "$EXTRA_TUS" ]; then
+  grep -- " -c " $CMDS | grep -E -- "-c [^ ]*($EXTRA_TUS)" | while read -r line; do
+    src=$(echo "$line" | grep -o -- "-c [^ ]*" | cut -c4-)
+    obj=$(echo "$line" | grep -o -- "-o [^ ]*" | cut -c4-)
+    out=$V/obj/x_$(echo $obj | tr '/' '_')
+    cmd=$(echo "$line" | sed -e "s# -o [^ ]*# -o $out#" -e "s#-I$ORIG/#-I$V/src/#g" -e "s# -MD -MT [^ ]* -MF [^ ]*##" -e "s# -c # $EXTRA_DEFS -c #")
+    echo "cc+ $src"; ( cd $BD && eval "$cmd" ) || exit 1
+    echo "$obj $out" >> $V/extra_objs.txt
+  done
+  [ -f $V/extra_objs.txt ] && while read -r obj out; do LINK=$(echo "$LINK" | sed "s# $obj # $out #"); done < $V/extra_objs.txt
+fi
 for t in $tus; do
   line=$(grep -F -- "-c $ORIG/$t" $CMDS | head -1)
   [ -n "$line" ] || { echo "no compile command for $t"; exit 1; }
