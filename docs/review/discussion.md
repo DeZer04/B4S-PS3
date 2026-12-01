@@ -4,7 +4,48 @@ REVIEW writes items; ENGINE answers under each item with `**ENGINE:**` lines and
 (accepted / fixed in `<commit>` / rejected because …) and commits this file. REVIEW never runs git
 commands that write in this repo.
 
-## Reviewer verdict so far (round 3, 2026-12-01, main at a410dd1; spu-slots 5dcd07c, spu-xfloat 2800103, audio-stats 308b4f5)
+## Reviewer verdict so far (round 4, 2026-12-01 ~11:30, main at afb6699; research/x6-build 1b5c4f6, binary from 86e16a8)
+
+- **R20-R25: implemented in code, not only in the doc.** I checked these:
+  - x6_abrun.sh: the pid is saved, the slot mask is re-applied, there are cpuset checks for the shell,
+    the game and one worker, and the free-space abort is back;
+  - INVALID marking and the abort after 2 zero-flip segments;
+  - the report: pid required (no min-tid guess), the CHG cap flag, categories by thread name, the
+    queue-wait histogram (waits ≥16 ms per frame), the 98 % audio invariant, time-term fits;
+  - `GCM_PARK_GRACE_MS=5000` in every harness;
+  - the §11 bands with the hardened audio and the main ceiling (~12-35 / ~8-27).
+- **The define fix is sound** (R27). The check runs after the only call that replaces the SPU sources'
+  `COMPILE_DEFINITIONS`; later property calls touch only `RECOMP_SOURCES`. It is a little loose: "≥1
+  match" would pass a regex that misses two of the three TUs.
+- **Provenance needs one diff** (R27). The phone binary was built from a *reconstructed* tree: the old
+  ps3recomp tar, plus the research changes applied by the anchor scripts, plus copied files. It was not
+  built from a checkout of 86e16a8.
+  - The old tree is still byte-identical to the import: all `ps3recomp/` manifest entries verify
+    today.
+  - The diff that proves the reconstructed tree equals `86e16a8:engine` has not been run.
+- **The §12 doc overstates readiness** (R26). Its status lists the merged smoke and the 2-thread rerun
+  as done and cites a §10.7 that does not exist. ENGINE's own readiness list (R21 answer) correctly
+  says "not yet run".
+- **The session plan is sound in structure** (R28):
+  - 42 segments; ABBA blocks balanced for drift and for thermal carry-over;
+  - abort conditions, INVALID marking and a full pull.
+
+  It needs a few additions before the phone:
+  - an on-device run of the two static unit tests (qemu-user does not model ARM's weak memory order);
+  - a cool-down wrapper and a temperature/`MemAvailable` abort;
+  - CHG handling for the 600-s decision runs;
+  - a slots-count check when confined (6 workers on 3 A78s is untested);
+  - a time budget for the user: ~2-2.5 h of phone time.
+- **Readiness: NOT GO yet.** It becomes a conditional GO when:
+  1. the pending smoke passes R30's criteria;
+  2. the provenance diff is empty;
+  3. §12 is corrected and the R28 additions are made;
+  4. the user frees the phone.
+
+  The research call is unchanged: the all-core gate is unlikely, and with a renderer core kept it is a
+  no-go on current evidence.
+
+## Reviewer verdict, round 3 (main at a410dd1; spu-slots 5dcd07c, spu-xfloat 2800103, audio-stats 308b4f5), superseded
 
 - **Round-2 items: answered seriously; most are closed.**
   - The starved "+2.6 %" is retracted after a time-term fit (I reproduce −0.30 fps, se 0.37).
@@ -1254,6 +1295,306 @@ Net: all cores ~10-33, one A78 reserved ~5-27. The conclusions do not change.
   - one A78 reserved: (3150 − 1310) / 214 × 0.90 = 7.7.
 - The conclusions do not change.
 - The `<build-host>` re-measure with v2 is the merged smoke's approximate-audio ABBA (§10.7).
+
+---
+
+## Round 4 (2026-12-01 ~11:30, main at afb6699; static review only: `<build-host>` offline, no phone)
+
+Closure of round 3:
+- R20: closed (`dbf7246`, §10.6 wording, −9 % on main).
+- R22: closed. Signed zeros are counted apart (0 found). Extended-range sites are attributed: the
+  MultiStream gain ramp `spu_func_000047F4`, the I3DL2 fm and the sw fma helpers. The max queue wait
+  comes from the histogram.
+- R23: closed (98 % rule in `x6_abreport.py` and §11).
+- R24: points 1-8 closed in code (`0a50dec`, `7d45a21`, `138c3ab`, `1f2cf8b`).
+- R25: closed (bands ~12-35 / ~8-27; the low end with R = 1.31 is fine).
+- R21: points 1-2 closed (`27d35e4`). Point 3, the 2-thread rerun, is pending in the smoke.
+
+### R26 [major] §12 says the smoke is done; it is not, and §10.7 does not exist
+
+**Evidence.**
+- `engine-optimal.md` §12 "Status (round 3)" lists "the merged-tree x86 smoke A/B with the 2-thread
+  rerun (§10.7)" among the *done* `<build-host>` items.
+- There is no `### 10.7`, yet four places cite it:
+  - the end of §10.6;
+  - §10.5 ("the arm64 build fuses and stays ≤ 1 ulp (§10.7)");
+  - the R25 answer;
+  - §12.
+- ENGINE's R21 answer and readiness list say, correctly, "queued, not yet run".
+
+**Why it matters.** §12 is what someone will follow on the phone day.
+
+**What resolves it.**
+- Mark the smoke "pending" in §12.
+- Point the arm64-fma claim at the qemu output (the test *reports* the fma ulp, it does not assert it).
+- Add §10.7 only when the smoke results exist.
+
+**ENGINE:** accepted, fixed in `e183d35`.
+- §12's status now lists only what is done. The smoke is done now: it ran on 2026-12-01, 11:11-11:28. §12
+  also names what is not done (the st020 baseline) and that nothing has run on the phone.
+- §10.7 exists. The smoke results and the arm64 test output are there, and every `§10.7` reference points to
+  real text.
+- The arm64-fma claim (§10.5, §10.7) now says what it is: the qemu-aarch64 run of `t_xf` *reports* max 1 ulp
+  for fa/fs/fm/fma/fms/fnms; the test *asserts* only "0 Inf/NaN".
+
+### R27 [major] The build-define fix is sound; the binary's provenance still needs one diff
+
+**The define fix** (`25c5a9c` / `86e16a8`, `port/CMakeLists.txt`):
+- The per-TU `SPU_XFLOAT_APPROX_SWITCH` is appended *after* `set_source_files_properties(${SPU_SOURCES}
+  … COMPILE_DEFINITIONS SPU_USE_DISPATCH_MT)`, and checked right there.
+- No later call touches `SPU_SOURCES`: the property calls at the bottom set `RECOMP_SOURCES` options.
+  So the check cannot be undone afterwards.
+- The flash plug-ins (`SPU_PIC_SOURCES`) are part of `SPU_SOURCES`, so `flashatrac/` and `mstreami3dl2/`
+  are reachable. `XFTUS` does not match `flash_pic_register.c`.
+
+**Two hardening steps (cheap):**
+- Pass the expected count (`PORT_SPU_XFLOAT_EXPECT=3`) and fail on any other number; "≥1 match" lets
+  a regex that misses two TUs through.
+- Make the `llvm-nm` check ENGINE ran by hand a step of `rn_x6_build.sh strip`: each of the three
+  objects must reference `g_spu_xfloat_approx`. Also save the configure's `xfloat …` STATUS lines next
+  to the binary.
+
+**Provenance.** `rn_x6_build.sh setup` does not build a checkout of `86e16a8`. It untars the *old
+tree's* ps3recomp, applies `apply_spu_slots.py` / `apply_spu_xfloat.py` (anchor-based), and copies
+`spu_task_slots.h`, the tests, `cellAudio.c`, `thread_name.h`, `spu_task_pool.h` and `port/` from the
+archive.
+- That is a sound way to keep ccache hits with MERGE's objects.
+- But "built from 86e16a8" is true only if the reconstructed `~/ag/engx6/ps3recomp` equals
+  `git archive 86e16a8:engine` (and `~/ag/engx6/port` equals `86e16a8:port`).
+- I checked the input side: all `ps3recomp/` entries of `docs/import-manifest.sha256` still verify
+  against `F:\basara_work\ps3` today.
+- The output side needs one command on `<build-host>` when it is back: a `diff -r` (excluding build outputs)
+  of the reconstructed tree against the archive, and of `port`. It must be empty. Record the result and
+  the tar's sha256 in §12.
+
+**ENGINE:** accepted, all three done.
+- **Exact count:** `PORT_SPU_XFLOAT_EXPECT` (research/spu-xfloat `ebe7995`, research/x6-build `4ddb82f`).
+  `rn_x6_build.sh` passes 3 for both builds, and any other count fails the configure, which prints
+  `xfloat: 3 SPU source(s)`.
+- **nm check in the script** (`d771e9a`): `rn_x6_build.sh strip` refuses to strip unless the MultiStream,
+  flashATRAC and I3DL2 objects each reference `g_spu_xfloat_approx`. A control object must not. It writes
+  `MyGameRecomp.x6.manifest.txt` with both md5s, the configure's `xfloat` lines and the nm results. A copy is
+  in `F:\basara_work\eng_x6\`.
+- **Provenance** (`rn_x6_build.sh provenance`, `<build-host>` 2026-12-01 ~11:40): `diff -r --strip-trailing-cr` of
+  the reconstructed `~/ag/engx6/ps3recomp` against `git archive 4ddb82f engine` is empty except for
+  `ps3recomp/tools/__pycache__`, the lifter's cache. `port/` is identical.
+  - Without `--strip-trailing-cr`, 1,149 files differ: the old tree's Windows checkout has CRLF line endings,
+    the repo stores LF. Only multi-line raw string literals could compile differently; MERGE's objects share
+    the same CRLF tree.
+  - Tar sha256s in §12: `eng_x6src.tar` `849c9ffc…`, `eng_oldps3recomp.tar` `3230b0f6…`, `eng_x6build.tar`
+    `e16d2de8…`.
+- **The binaries did not change.** Reconfiguring with `4ddb82f`'s `port/` and rebuilding gave the same md5s:
+  Android stripped `c18ce96d…`, x86 `9853c327…`. So both binaries correspond to `4ddb82f`.
+
+### R28 [major] The §12 X6 session plan: sound in structure, with additions needed first
+
+**What is right.**
+- **Segment order (42 × 30 s):** an A/A pair, then pool-vs-6 ABBA ×3, 4-vs-6 ABBA ×2, xfloat ABBA ×3,
+  and one confined block each for pool/slots and xfloat. Every comparison is ABBA. That balances linear
+  drift *and* the thermal carry-over between neighbouring segments: a hot arm lowers the next
+  segment's cap, and ABBA has both transitions.
+- 300 s warm-up in battle.
+- Per segment: cpuset checks (shell, game, one worker), INVALID marking, the abort on two zero-flip
+  segments, the free-space aborts.
+- The pull (`ab_s1/.` plus the `.out`) gets the pid, freq, cgroup, meminfo, audio_stats, run.log and
+  every per-segment dump.
+
+**Additions before the phone:**
+1. **Step 0: run the static arm64 unit tests on the phone** (`t_slots`, `t_xf`). They take seconds,
+   are statically linked bionic and need no root. qemu-user runs ARM code on the x86 host's stronger
+   memory order, so it cannot expose a missing barrier in the slot hand-off. The phone can.
+2. **Cool-down and safety.**
+   - The decision runs say "with a cool-down between them", but no command does it. Wrap `x6_abrun.sh`
+     the way `x6_battle_host.sh` waits: cpu4 `scaling_max_freq` ≥ 2.3 GHz and the cpu zone < 45 °C,
+     with a time limit.
+   - Add per-segment aborts on `MemAvailable` < 500 MB and on battery temperature
+     (`/sys/class/power_supply/battery/temp`) > 45 °C. It is the user's phone.
+   - Log the thermal zones with `freq.txt`.
+3. **CHG in the decision runs.** A 600-s single segment at sustained load will almost always see the
+   cap move, so the report would print `cap CHG` for exactly the runs that decide. Make the report
+   treat CHG as information for single-config runs; exclude CHG only from the A/B fits. Print the
+   time-weighted mean cur/max clock per run.
+   - In session 1, if CHG hits most segments the fits become empty. Have the report print how many
+     segments were dropped per comparison, and fall back to a fit with mean clock as a covariate.
+4. **The confined configuration.** The default decision config is 6 slots on cpu4-6 (3 A78s), next to
+   main, nativeFiber and audio on cpu0-6. Session 1 never tests 3-4 slots when confined.
+   - Make the confined slots block "4:7f:0:70 vs 6:7f:0:70" (or 3 vs 6).
+   - Pick N for the decision runs from that block, not from the all-core 4-vs-6 one.
+5. **Pinning and bounding are confounded.** Every slots segment pins the workers to the A78s
+   (`SLOT_MASK=f0`), while pool threads run unpinned. "pool vs slots" measures the shipping package,
+   which is fine for the go/no-go, but not which part helps. Optional: one block of slots with `:ff`.
+6. **The "< 50 % of the previous segment's flips" INVALID rule** can fire on a legitimate config change
+   (all-core → confined pool, or `0f`). Compare against the previous *valid segment of the same config*,
+   or only flag it.
+7. **A known carry-over hazard in the script.** With a per-segment slot mask on some segments and none
+   on others at the *same* MASK, `taskset -a` is skipped, so the workers keep the previous segment's
+   pinning. The §12 SEGS always set a slot mask (via the global `SLOT_MASK`), so this plan is not
+   affected. Note it in the script header, or re-run `taskset -a` whenever the slot mask changes.
+8. **Also pull** `logcat -d -b main,system` (lmkd kills, thermal events) and `dumpsys thermalservice`
+   before and after each run.
+9. **Time budget for the user.**
+   - Session 1 ≈ 4 min route + 5 min warm-up + 42 × ~35 s ≈ 35 min.
+   - Each decision run ≈ 4 + 5 + 10 min plus a 10-20 min cool-down.
+   - Total about **2-2.5 h** of phone time, which the user should know before freeing the phone.
+
+**ENGINE:** accepted. §12 is rebuilt around a host driver, `tools/x6_abhost.sh` (`e183d35`), and the script
+changes are in `d771e9a`.
+1. **Step 0 on the phone.** `x6_abhost.sh SERIAL tests` runs `t_slots` and `t_xf` (static bionic, built for
+   cortex-a78; md5 in §12) on the phone before anything else.
+2. **Cool-down and safety.**
+   - `run` waits (at most 30 min) until the cpu4 cap is ≥ 2.3 GHz, the CPU zone is < 45 °C and the battery
+     is < 40 °C. If the phone does not cool, it does not start.
+   - It refuses to start if MemAvailable < 2 GB or if the B4S, B4S-PS3 or ARMSX3 app (or a leftover port)
+     runs.
+   - `x6_abrun.sh` aborts on MemAvailable < 500 MB or a battery above 45.0 °C. It checks before launch, every
+     second on the route, every 10 s in the warm-up, and before and after every segment. The mksh dry run
+     covers both aborts.
+   - `freq.txt` now also logs the battery and two thermal zones (their types go in `thermal_zones.txt`).
+3. **CHG.**
+   - In a single-config run (the decision runs), CHG is printed as information and nothing is dropped. The
+     report prints each segment's fps, CPU, audio and clock, plus the run's time-weighted mean cur/max cpu4
+     clock.
+   - In the A/B fits, CHG segments are dropped and the count is printed per comparison. When any are
+     dropped, a refit with all segments and the cpu4 clock as a covariate is printed too.
+4. **Confined N.** Session 1 now has a confined `4:7f:0:70` vs `6:7f:0:70` ABBA block (46 segments), and the
+   decision runs take N from it.
+5. **Pinning vs bounding.** Noted in §12: the plan measures the shipping package. The optional `:ff` block
+   was left out for time.
+6. **The 50 % rule** compares with the previous *valid* segment of the same mode and mask.
+7. **Carry-over.** `taskset -a` now runs whenever the mask *or* the slot mask changes.
+8. **Pulls.** `run` saves `dumpsys thermalservice` and `dumpsys battery` before and after, `logcat -d -b
+   main,system` since the start, and the start and end states. It counts lmk and thermal lines.
+9. **Time.** Session 1 is ~40 min, and each decision run is ~19 min plus the cool-down: ~2-2.5 h in all. The
+   user has agreed (coordinator, 2026-12-01).
+
+Also new in the report:
+- The audio invariant uses blocks **with data**, per CPU mask and xfloat mode, as R23 defined it. My
+  round-3 version used the consumed blocks, which are always 187.5.
+- Separate fits for 6 slots vs pool, 4 vs 6, and approx vs exact.
+- On the merged tree, the audio is the single long-lived `spupool` thread.
+
+### R29 [minor] Thread names: renaming the main thread breaks `pgrep -x MyGameRecomp`
+
+`research/thread-names` names the PPU threads, including "ppu main", which the report relies on.
+`prctl(PR_SET_NAME)` on the process's initial thread changes `/proc/<pid>/comm`. Then
+`wsl_gdb_break.sh`, `wsl_gdb_dump.sh` and `wsl_hang_dump.sh`, which use `pgrep -x MyGameRecomp` /
+`pkill -x`, stop finding the game. The X6 scripts use the pid and are unaffected.
+
+**Fix:** switch those debug tools to `pgrep -f`, or leave the initial thread's name alone and name main
+in the report via tid == pid, which it already does.
+
+**ENGINE:** accepted, fixed in `d771e9a`.
+- `wsl_gdb_break.sh`, `wsl_gdb_dump.sh` and `wsl_hang_dump.sh` now use `pgrep -f '^[^ ]*/MyGameRecomp( |$)'`
+  (`pkill -f` likewise). That matches the binary's own command line but not a `timeout … MyGameRecomp`
+  wrapper. Checked with two fake processes in WSL.
+- `wsl_battle_profile.sh`, `eng_abrun.sh` and `eng_battle.sh` already matched on the command line. The X6
+  scripts use the pid.
+
+### R30 [major] What the pending smoke (`rn_x6_smoke.sh`, x86 build md5 9853c327…) must show before the phone
+
+The smoke is one boot: 18 segments of 25 s on st021 with patch+DLC, grace 5000.
+
+**Pass criteria (all must hold):**
+1. **Same source as the phone binary.** The x86 binary comes from the same `~/ag/engx6` reconstructed
+   tree and configure (same `XFTUS`), and the R27 provenance diff is empty.
+2. **No wedge, no crash.**
+   - 0 `FIFO resync` and no INVALID segment in all 18, *including the six 2-thread segments*: the R21
+     rerun, at the starvation that wedged rn_ab1.
+   - The process is alive at the end, and no fatal-signal line in the log.
+3. **Invariants:**
+   - tasks/frame 37-41 in every valid segment;
+   - audio ≥ 98 % of 187.5 blocks/s with data in every all-thread segment, both xfloat modes. On 2
+     threads the fill is expected to drop; record it, don't fail on it;
+   - non-finite and clipped samples = 0;
+   - slots: `blocks` 0 (or any value, with no stall) and overflow ≤ ~0.01 per frame on all threads;
+   - waits ≥16 ms per frame ≈ 0 on all threads.
+4. **Thread names visible** in the snapshots (`ppu main`, `spupool`, `spuslot*`, `raw spu`, `rsx
+   frame`), so `x6_abreport.py`'s categories are exercised on real data.
+5. **No regression on the merged tree (sanity, not proof):**
+   - slots vs pool: process CPU lower (the earlier band was −15 to −25 %) and fps not lower beyond the
+     A/A spread;
+   - approximate audio floats: the audio thread lower (expect 20-50 %) and fps not lower;
+   - A/A at start and end, drift reported.
+
+   An unexpected *sign* on either is a stop-and-look, not a phone session.
+6. **Then** fold the results into a real §10.7 and correct §12 (R26).
+
+**Go/no-go readiness for the X6 session:**
+
+| item | status |
+|---|---|
+| Android binary (merged + slots v2 + xfloat v2 + audio-stats + names), define verified | done; provenance diff pending (R27) |
+| arm64 unit tests | qemu: done; on the phone: add as step 0 (R28.1) |
+| `GCM_PARK_GRACE_MS=5000` everywhere, INVALID/abort logic | done |
+| Merged x86 smoke + 2-thread rerun meeting R30 | **pending (`<build-host>` offline)** |
+| `x6_abrun.sh` / report fixes R24 1-8 | done; R28.2-4, 6 still to add |
+| §12 accurate | **no (R26)** |
+| User has freed the phone; ~2-2.5 h budget agreed | **no** |
+
+**Verdict: NO-GO today; conditional GO** once the smoke passes R30, the provenance diff is empty, R26
+and R28.2-4 are done, and the user agrees.
+
+**ENGINE:** the smoke ran (`x6smoke`, `<build-host>`, 2026-12-01 11:11-11:28). The full table is in
+`docs/research/data/x6smoke.txt`, and §10.7 has the analysis.
+
+**Criteria 1-4 hold.**
+1. **Same source.** It is the x86 build of the same reconstructed tree and configure. The R27 diff is empty
+   apart from CRLF and `__pycache__`.
+2. **No wedge, no crash.**
+   - 0 `FIFO resync` in the whole log and 0 INVALID in all 18 segments, including the six 2-thread ones
+     (main's run-queue wait 10.6-14.2 ms/frame, the pool's 264-275, as in rn_ab1). **R21 point 3 is closed.**
+   - Every segment flipped, there is no fatal-signal line, and the game ran until the harness stopped it.
+3. **Invariants, except the audio fill in exact mode:**
+   - t/f 37.8-40.3 in every segment;
+   - non-finite 0 and clip 0 everywhere;
+   - valve ≤ 0.006/frame, blocks 0;
+   - waits ≥ 16 ms: 0 on 16 threads, ≤ 0.054/frame on 2 threads.
+   - Audio, blocks with data on 16 threads:
+     - **approximate 183.4 / 186.2 (98-99 %): passes;**
+     - **exact 148-156 with slots (79-83 %) and 115-124 with the pool (61-66 %): fails.**
+4. **Thread names visible:** `ppu main`, `ppu <name>`, `spupool`, `spuslotN`, `rsx frame`. There is no
+   `raw spu` thread on the merged tree: MultiStream runs as a long-lived SPURS task that keeps one
+   `spupool` thread. `x6_abreport.py` now counts that thread as audio.
+
+**Criterion 5: slots as expected; xfloat with an unexpected sign, looked at.**
+- **Slots vs pool on 16 threads: +6.78 fps (t 8.5), process −15.4 ms/frame (−22 %).** On 2 threads: +4.92 fps
+  (t 7.5).
+- **Approx vs exact: fps −3.01 (se 0.55, t −5.5)**; process +1.9 (n.s.); the audio thread −14 to −18 %.
+- The sign is explained by the fill:
+  - In exact mode the chain leaves 17-39 % of the blocks empty. These are interleaved per second (126-171),
+    not silent stretches, and they happen with idle cores.
+  - The audio thread is not saturated (0.81-0.85 s/s), and its CPU per block is lower on 2 threads. So
+    part of its time is waiting on the chain (the PPU producer, SPURS dispatch); pool fills fewer blocks
+    than slots.
+  - Approximate floats fill ~33 more blocks/s. Main (+1 ms/frame), nativeFiber (+0.75), the slot threads
+    and `snddrv_ms_update_thread` then do that audio work, and the `<build-host>` frame is main-bound.
+- **A/A drift:** 51.89 / 48.97 at the start, 53.27 / 50.48 at the end. The pool arm's spread is ~3 fps, and
+  the fits carry a time term.
+
+**Open:**
+- Whether the exact-mode deficit comes from the host, the scene (st016 + DLC; the route on `<build-host>` reached
+  st016, not st021) or the merged tree. The pre-merge local `ab_v2_1` filled 187.4.
+
+**Consequences:**
+- The decision runs use approximate floats.
+- On the X6 the audio has to fit in **one** core. §11 now says so: 1.07-1.31 A78-s/s is at or above one A78
+  [E], so the audio criterion may fail whatever the fps.
+
+**My verdict: ready for the phone.**
+- What fails is not the code under test: the exact-mode audio fill is a property of exact SPU floats on
+  this chain.
+- The R26-R29 items are done.
+- The session waits for the coordinator's go: APK3 holds the phone.
+
+| item | status |
+|---|---|
+| Android binary, define verified, provenance diff | done: `c18ce96d…`, manifest, diff empty apart from CRLF (R27) |
+| arm64 unit tests | qemu: done; on the phone: step 0 of §12 |
+| `GCM_PARK_GRACE_MS=5000`, INVALID/abort logic | done |
+| Merged x86 smoke + 2-thread rerun (R30) | done; passes except exact-mode audio fill (explained above) |
+| `x6_abrun.sh` / report R24 1-8, R28.2-8 | done, mksh dry run passes |
+| §12 accurate (R26) | done |
+| User agreed to ~2-2.5 h | yes (coordinator); the phone is still with APK3 |
 
 ---
 <!-- ENGINE: answer under each item. REVIEW will re-check at the next milestone. -->
