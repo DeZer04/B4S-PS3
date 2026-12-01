@@ -26,7 +26,8 @@ shift || true
 case "$cmd" in
   setup)
     [ -n "$APK" ] || { echo "no APK in build/apk (tools/build_apk.sh)"; exit 1; }
-    $A install -r "$APK"
+    # HyperOS refuses a streamed install from adb (INSTALL_FAILED_USER_RESTRICTED); a pushed one works.
+    $A install --no-streaming -r "$APK"
     $A push "$ROOT/tools/x6_app_stage.sh" /data/local/tmp/b4s/ps3/ | tail -1
     $A shell sh /data/local/tmp/b4s/ps3/x6_app_stage.sh
     # "All files access" without the settings screen.

@@ -13,7 +13,7 @@
 #
 # Only packaging runs on this PC (short on RAM); every compile is on <build-host>.
 set -e
-MODE=${1:-all}; VERSION=${2:-0.1.0}; CODE=${3:-1}
+MODE=${1:-all}; VERSION=${2:-0.1.1}; CODE=${3:-2}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 NATIVE=$ROOT/build/native
 LIBS=$NATIVE/jniLibs/arm64-v8a
