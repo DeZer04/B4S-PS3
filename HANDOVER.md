@@ -21,13 +21,13 @@ with rendering (§11).
 | X6 battle, CPU only (no RSX drawing); old pre-merge build, st020 without patch/DLC, lift at -O1 | **13.9-14.9 fps** [M] | §1.1; review R1 |
 | X6 CPU per frame (run4) | 298.6 ms; the SPURS task pool 182.1 ms (61 %), 47 % of it kernel time [M] | §1.1 |
 | Projection with all measured changes (merged tree + SPU run slots + approximate audio floats) | **~12-35 fps** CPU-only on all cores; **~8-27 fps** with one A78 kept for the renderer [E] | §11 |
-| Real-time load of the MultiStream audio thread on the X6 | **~1.07-1.31 A78-seconds per second** with hardened approximate floats; 1.8-2.3 exact [E] | §11; R25, R33 |
+| Real-time load of the MultiStream audio thread on the X6 | **~1.1-2.0+ A78-seconds per second** with hardened approximate floats [E]: 1.07-1.31 on the basis of the local st018 run, roughly 1.5-2.0 on the basis of the build host's st016/st019 cost per block (after the host-speed difference); 1.8-2.3 with exact floats (st018 basis) | §11; R25, R33 |
 | ARMSX3 (RPCS3 for Android) on the same phone, with rendering | ~20 fps | §1.1 |
 
 - The ≥ 35 fps gate (CPU-only, all cores) is **unlikely**: the band reaches 35 only when every input is at
   its favourable end. With a core for the renderer it is a **no-go** on current evidence (§11 "Go/no-go").
 - The audio is one serial chain (one SPURS task plus its PPU producer), so its load must fit in one core. At
-  1.07-1.31 A78-s/s it is at or above one A78, so the audio criterion may fail whatever the fps (§11, R33).
+  ~1.1-2.0+ A78-s/s it is above one A78, so the audio criterion may fail whatever the fps (§11, R33).
 - The X6 session that would measure the slots' effect and the audio cost on the phone was **prepared but
   not run** (`tools/x6_abhost.sh`, `tools/x6_abrun.sh`, `tools/x6_abreport.py`; §12).
 - The last review round (R36) asked for two phone-gate fixes. They are committed on `main` as work in
@@ -39,8 +39,8 @@ with rendering (§11).
 |---|---|---|
 | PC battle on WSL x86-64 with the null RSX (`PS3_RSX_NULL_NODRAW=1`): boots, reaches battle, runs at the 60 fps vsync cap | `main`; README "Running" | README "Status" |
 | The Vulkan RSX backend on lavapipe (Linux x86-64), from boot to the 3D pre-battle screen | `main` | README "Status" |
-| The APK on Turnip (libadrenotools) on the X6: **0.1.2 renders the game full screen** with `B4S_DISPLAY_LINES=0` in `env.txt`. At character select it ran 5.3 flips/s with cpu4 at 1.19 GHz; the audio was mixed in real time with 0 underruns | `android/x6-app` | README "Status"; §11 (APK context); branch commit messages |
-| Vulkan swapchain fix: not remade on `VK_SUBOPTIMAL_KHR` alone (0.1.1 remade 1081 swapchains in 1025 flips, each with a device idle); every remake logs its reason | `android/x6-app` | its commit message |
+| The APK on Turnip (libadrenotools) on the X6: **0.1.2 renders the game full screen** with `B4S_DISPLAY_LINES=0` in `env.txt`. At character select it ran 5.3 flips/s with cpu4 at 1.19 GHz; the audio was mixed in real time with 0 underruns. These are single measurements [M] from the APK work's own runs, **not reviewed** | `android/x6-app` | README "Status"; §11 (APK context); branch commit messages |
+| Vulkan swapchain fix: not remade on `VK_SUBOPTIMAL_KHR` alone (0.1.1 remade 1081 swapchains in 1025 flips, each with a device idle; a single unreviewed measurement [M]); every remake logs its reason | `android/x6-app` | its commit message |
 | Audio statistics: the SDL device and its underruns, a 10 s summary in `game.log`; per-second PCM statistics with `PS3_AUDIO_STATS=<file>` | `android/x6-app`; `research/audio-stats` | §10.4 |
 | SPURS run slots (`PS3RECOMP_SPU_TASK_SLOTS=N`): with idle PC cores −19 to −21 % process CPU, −41 % pool CPU, involuntary switches → 0; merged-tree smoke +6.78 fps (t 8.5) on 16 threads, +4.92 (t 7.5) on 2; unit tests pass on arm64 under qemu | `research/spu-slots` | §10.1, §10.4, §10.7 |
 | Hardened approximate audio floats (NaN/Inf-free by construction): audio thread −42 %, output unchanged on every numeric check; 24 M arm64 results with 0 Inf/NaN | `research/spu-xfloat` | §10.4, §10.5, §10.7 |
@@ -64,7 +64,9 @@ Every branch carries the local key file change (section 4) and the root `LICENSE
 | `research/x6-build` | The merged tree plus the four research branches: the source of the X6 test binary (§12) | off `main`; merged into `android/x6-app`. Its `tools/` are older than `main`'s: run the session from `main` | frozen |
 
 The history was rewritten for publication: the upstream key constants are zero bytes in every commit, every
-commit has one author identity, and commit-message trailers were removed. Every commit hash changed with it.
+commit has one author identity, commit-message trailers were removed, and the build host's name, the WSL user
+names and the phone serial are placeholders (`<build-host>`, `<builduser>`, `<wsluser>`, `<phone-serial>`) in
+every commit. Every commit hash changed with it.
 Hashes quoted in the docs on `main` were updated; those in older commits, on the other branches and in some
 commit messages are the pre-publication ones, and `docs/commit-map.txt` on `main` maps them.
 
@@ -78,8 +80,10 @@ firmware, and the lift generated from them.
   functions, 31 chunks, ~1.6 GB of C++) and the SPURS job and flash plug-in lifts.
 - **Linux x86-64 (WSL Ubuntu 24.04):** README "Building → Linux x86-64". Each lift chunk needs ~2-5 GB of
   RAM in clang; size `-j` to the host.
-- **Shared build host:** README "`<build-host>`". One `~/ag/<name>` workspace per workstream; builds take
-  `flock -s` on the measure lock, measurements `flock -x`.
+- **Shared build host:** README "`<build-host>` (shared build/measure host)". Scripts that reach it read its
+  ssh alias from `BUILD_HOST` (default `build-host`) and its WSL user from `BUILD_USER` (default
+  `builduser`). One `~/ag/<name>` workspace per workstream; builds take `flock -s` on the measure lock,
+  measurements `flock -x`.
 - **Android arm64:** README "Android arm64": NDK r28c, `android-30`, `-DPORT_ANDROID_CPU=cortex-a78`, and
   `-g0` (with `-g` a lift chunk takes ~6 GB in clang, ~3.4 GB without). The Android lift copy needs
   `tools/patch_lift_optnone.py` and `tools/patch_lift_native.py`.
@@ -155,8 +159,9 @@ The full plan, the exact commands and the phone rules are in §12. In short:
 - **The slots' effect on the X6 is unknown.** The X6 pool spends 86 ms/frame in the kernel. The candidates
   (A55 placement, migrations, Android futex/yield cost, reclaim) can only be told apart on the phone; there
   is no per-thread core residency data (§1.1 fact 3, §9 #1, §11).
-- **The audio may not keep real time on the X6 at all.** Real time needs ≤ ~4.3 ms per block (≤ 80 % of one
-  core). Approximate floats cost 3.6-3.8 ms per block on a fast x86 core, ~85 % of that limit (§11, R33).
+- **The audio may not keep real time on the X6 at all.** Real time on the X6 needs ≤ ~4.3 ms per block
+  (≤ 80 % of one A78). Approximate floats cost 3.6-3.8 ms per block on the fast x86 build host; projected to
+  the X6 that is roughly 9-12 ms per block [E], 2-3× over the limit (§11, R33).
   In RPCS3, sibling titles report audio cutting out and then stage events stopping, so audio that falls
   behind may stall the game, not only crackle [E] (B4S-Android
   `docs/research/android-heavy-games-techniques.md` §3.1, §4).
@@ -217,8 +222,9 @@ Ranked by expected X6 effect and the strength of the evidence. "Techniques doc" 
    - Effect [E]: the 5-9 fps menus several times faster on the CPU side of the renderer
      (`engine/libs/video/rsx_vulkan_backend.c`; techniques doc §5.2 #2, §7).
 4. **Clocks: ADPF, Game Mode, sustained performance.**
-   - HyperOS caps the big cores at 1.9 of 2.4 GHz by power policy even when cool, and at 1.5 GHz when warm;
-     the APK menu test saw cpu4 at 1.19 GHz [M] (techniques doc §2.3).
+   - HyperOS capped the big cores at 1.9 of 2.4 GHz by power policy in several runs and at 1.5 GHz when
+     warm, while the cool run4 started at 2.4 GHz (`scaling_max_freq` in its thermal log); the APK menu test
+     saw cpu4 at 1.19 GHz [M] (techniques doc §2.3).
    - A/B Game Turbo, Game Mode Performance and an ADPF hint session over main, nativeFiber, the slot workers
      and the audio thread. Log at start the thermal headroom, sustained-performance support,
      `getExclusiveCores()`, ADPF availability, the Game Mode and the refresh rate (techniques doc §5.2 #4,
@@ -324,7 +330,8 @@ render resolution below 720p (the game DMA-copies its framebuffer), mixing at 24
   - `engine/` keeps upstream ps3recomp's MIT licence and copyright (`engine/LICENSE`); our engine changes are
     under the same MIT terms. Its vendored parts keep their own licences (for example
     `engine/third_party/at3_standalone`, LGPL-2.1 or later, and `engine/third_party/smaa`, MIT);
-  - `third_party/libadrenotools/` is BSD-2-Clause;
+  - `third_party/libadrenotools/` is BSD-2-Clause, except `src/hook/kgsl.h`, a Linux kernel UAPI header under
+    `GPL-2.0 WITH Linux-syscall-note` (the syscall note allows its use from userspace);
   - `third_party/sdl2null/` uses the SDL2 headers (zlib), and the SDL Java glue in `android-app/`
     (`org/libsdl/app`) is SDL2's (zlib);
   - FFmpeg (LGPL-2.1 or later) is fetched and built by a script on the `android/ffmpeg` branch, not vendored,

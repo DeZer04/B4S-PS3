@@ -121,7 +121,9 @@ Each lift chunk needs ~2-5 GB of RAM in clang; size `-j` to the host. ccache wit
 
 `ssh <build-host>` (Windows; the remote shell is cmd.exe, so scp a script and run it with
 `wsl.exe -d Ubuntu -- bash /mnt/c/Users/user/<script>.sh`). WSL user `<builduser>`, NDK r28c in
-`~/android-ndk-r28c`, game data under `~/b4s/data`.
+`~/android-ndk-r28c`, game data under `~/b4s/data`. The host's name and users are placeholders here: scripts
+that reach it take its ssh alias from `BUILD_HOST` (default `build-host`) and its WSL user from `BUILD_USER`
+(default `builduser`); the local WSL scripts use `$USER`.
 
 - Each agent works in its own `~/ag/<name>` (`tools/rn_ag_setup.sh <name>`, sources pushed with
   `tools/ag_sync.sh <name>`). Never touch another agent's workspace or processes.
@@ -179,7 +181,9 @@ host along with the sources. `engine/keys/*.local.*` is in `.gitignore`; never c
   - `engine/` is a fork of ps3recomp and keeps upstream's MIT licence and copyright (`engine/LICENSE`); our
     changes to it are under the same terms. Its vendored parts keep their own licences (for example
     `engine/third_party/at3_standalone`, LGPL-2.1, and `engine/third_party/smaa`, MIT).
-  - `third_party/libadrenotools/` (main and the `android/*` branches) is BSD-2-Clause (its `LICENSE` files).
+  - `third_party/libadrenotools/` (main and the `android/*` branches) is BSD-2-Clause (its `LICENSE` files),
+    except `src/hook/kgsl.h`: a Linux kernel UAPI header under `GPL-2.0 WITH Linux-syscall-note`. The
+    syscall note allows its use from userspace; it is part of libadrenotools as published.
   - `third_party/sdl2null/` uses the SDL2 headers (zlib, `SDL2-LICENSE.txt`); the SDL Java glue in
     `android-app/` (`org/libsdl/app`) is SDL2's (zlib).
   - FFmpeg (LGPL-2.1 or later), used for the movies on the `android/ffmpeg` branch, is fetched and built by
