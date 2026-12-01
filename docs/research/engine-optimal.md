@@ -7,6 +7,30 @@ whether **>= 35 fps CPU-only battle on the X6** is reachable.
 
 Labels used below: **[M]** measured (with the source), **[E]** estimated (with the reasoning).
 
+## Summary (2026-12-01)
+
+(Section numbers 7 and 8 are not used; the order below is the reading order.)
+
+- **Where the X6 time goes** (§1): the SPURS task pool is **61 %** of the CPU in battle (182 of 298.6 ms
+  per frame), **47 % of it kernel time**, from ~41 host threads each running about one of the ~39 job-runner
+  tasks per frame. Per thread the X6 is 2.3-3.2x slower than x86 for busy threads but 4.4x for the pool.
+  The real X6 fps of the 2026-11-30 runs is **13.9-14.9**, not 16.2-16.9 (REVIEW R1).
+- **Lifted code** (§2): guest state lives in memory, flags are computed eagerly, a VMX `vmaddfp` is ~35
+  NEON instructions, an exact SPU float op 45-86. -O2 changes little (§3); the lifter is the lever.
+- **Prototypes, measured on this PC with in-run ABBA segments** (§10):
+  - `research/spu-slots` (6 run slots, like 6 SPUs): **-21 % process CPU, -41 % pool CPU, involuntary
+    switches 700-1200 → 0** with idle cores; **+2.6 % fps** when starved to 2 vCPUs; no task blocked, the
+    stall valve fired 4 times in 4 minutes.
+  - `research/spu-xfloat` (approximate floats on the audio programs, RPCS3's default trade): **the audio
+    thread -55 %, process -12 %**, +2-9 % fps when starved.
+  - A dedicated core for the main thread: **-28 % fps** when starved; the frame is bound by the combined
+    throughput of main + SPU jobs + nativeFiber.
+- **Projection** (§11): measured changes → **~34 fps CPU-only (30-38)** if the game keeps all 4.15 cores'
+  worth it had, **~25 (22-28) with one A78 kept for RSX**. With the (estimated) PPU lifter work: ~39 / ~29.
+- **Call:** the ≥ 35 fps CPU-only gate is **borderline and not established**; with a core for the renderer
+  it is a **no-go** on current evidence. Next decisive step: X6 run of slots + audio xfloat on the merged
+  tree; continue only if it reaches ≥ 32 fps CPU-only (§11, §12).
+
 ## 0. Hosts and what could be measured
 
 - `<build-host>` (the locked A/B host) was **offline** all session (ssh timeout at 2026-12-01 morning).
@@ -176,82 +200,6 @@ Cost/benefit of the codegen options is in the candidate table (§9). In short: t
 the eager flags are cheap lifter changes with a large local effect; registers in locals is the big one but
 needs a spill/reload discipline around every call and slow path (XenonRecomp does it as opt-in flags).
 
-## 6. How other designs handle these costs (facts only; no code taken)
-
-**RPCS3 / ARMSX3** (GPL; read for facts only; ARMSX3 is the RPCS3-derived Android build on this phone):
-- SPURS is not HLE'd per task: RPCS3 runs the SPURS kernel itself on its SPU threads, so the host runs at
-  most one thread per SPU of the SPURS instance ("Max SPURS Threads", default 6). A task that waits is
-  switched out by the SPURS kernel on its SPU, not parked on a host thread of its own.
-- Its accuracy defaults trade exactness for speed (`rpcs3/Emu/system_config.h`, master, read 2026-12-01):
-  "SPU XFloat Accuracy" = approximate; "PPU Accurate Non-Java Mode" = false; "PPU Accurate Vector NaN
-  Values" = false ("PPU Vector NaN Handling" = true); "PPU Set Saturation Bit" = false; "PPU Set FPCC Bits"
-  = false; "Use Accurate DFMA" = true; "SPU loop detection" = false; "SPU Block Size" = safe;
-  "Preferred SPU Threads" = 0. ARMSX3 reaches ~20 fps with rendering in this game on the X6 with these
-  kinds of settings (§1.1), which is a working existence proof that approximate SPU floats and non-exact
-  VMX NJ/NaN handling are acceptable for this title on this phone.
-- PPU and SPU code are JIT-compiled by LLVM per function/block with guest registers in LLVM values inside
-  a function, so the host register allocator keeps them in registers between guest calls.
-
-**XenonRecomp** (hedge-dev, MIT; static recompiler for Xbox 360 PPC64 + VMX128, the closest relative of
-ps3recomp's PPU side; README read 2026-12-01):
-- Optional "optimizations" turn CTR, XER, the reservation, CR, non-argument and non-volatile registers into
-  C locals "as they never leave the function scope", valid when the game does not violate the ABI; "the
-  local variable optimization particularly introduces the most improvements" and cut Unleashed Recompiled's
-  executable by ~20 MB. `skip_lr` drops the link register when the game does not use exceptions. The README
-  recommends enabling them only after a recompilation runs correctly.
-- Vector registers are kept with the whole 16-byte vector reversed ("instead of swapping individual 32-bit
-  elements, the recompiler chooses to reverse the entire 16-byte vector"), so VMX ops map to host SIMD ops;
-  ARM64 builds use SIMD Everywhere. It notes that VMX always flushes denormals.
-
-**What fits ps3recomp** (a static recompiler with an exact-semantics bias):
-1. A SPURS-like bounded task scheduler (prototyped, §10): the RPCS3 fact that only ~6 SPU host threads
-   exist is the model.
-2. XenonRecomp's register-as-local options map directly onto `ppu_lifter.py`'s per-function output: the
-   function already copies callee-saved GPRs into `_cs_N` locals; CR/XER/CTR as locals plus dead-flag
-   elimination are the cheapest part, non-volatile GPRs as locals the biggest.
-3. Approximate SPU xfloat (host round-to-nearest with FZ, range fix-ups only) as an opt-in mode, as
-   RPCS3's default. Note: the existing `SPU_FLOAT_RZ` FPCR mode breaks this game (memory note 2026-11-30),
-   so any approximate mode needs its own correctness run before it counts.
-4. Whole-vector-reversed VR storage + FPCR FZ/DN around VMX blocks for the PPU's VMX code.
-
-## 10. Prototype A/B results (this PC, WSL, interleaved in one run)
-
-Method: `tools/research/eng_abrun.sh` boots once into battle (st018) and then measures alternating 25-s
-segments, switching the scheduler at run time through a control file (ABBA order, 4 s settle before each
-segment). Base binary = the 2026-11-26 local build; variants relink its objects with only the changed
-runtime TUs (`eng_variant.sh`), so the lift is byte-identical in both arms. Numbers per frame; vsync cap
-60 fps. Raw data: `F:\basara_work\eng_runs\<tag>` (not in the repo: run logs).
-
-### 10.1 `research/spu-slots`: N run slots instead of a thread per task (`ab_slots_1`) [M]
-
-| segment | host CPUs | scheduler | fps | process CPU | sys | SPU pool | pool invol. switches | pool run-queue wait | main |
-|---|---|---|---|---|---|---|---|---|---|
-| 1 | 16 vCPU | pool | 59.7 | 69.5 | 9.7 | 37.0 | 1203 | 9.8 | 11.70 |
-| 2 | 16 vCPU | 6 slots | 60.0 | 53.7 | 4.0 | 20.5 | 0 | 0.0 | 10.77 |
-| 3 | 16 vCPU | 6 slots | 60.0 | 54.0 | 4.0 | 20.6 | 0 | 0.0 | 10.80 |
-| 4 | 16 vCPU | pool | 59.5 | 66.4 | 8.4 | 33.4 | 684 | 9.1 | 11.27 |
-| 5 | 4 vCPU (0,2,4,6) | pool | 59.9 | 43.9 | 2.6 | 15.2 | 103 | 85.4 | 9.28 |
-| 6 | 4 vCPU | 6 slots | 58.4 | 43.9 | 2.3 | 14.9 | 62 | 25.3 | 9.41 |
-| 7 | 4 vCPU | 6 slots | 60.0 | 44.0 | 2.1 | 11.7 | 40 | 22.4 | 9.50 |
-| 8 | 4 vCPU | pool | 59.7 | 43.7 | 2.3 | 15.1 | 92 | 84.8 | 9.21 |
-
-SPU tasks per frame stayed at 38-39.4 in every segment (the work is the same).
-
-- **With idle cores (16 vCPU): -21 % process CPU (68.0 → 53.9 ms/frame, medians of the ABBA pairs),
-  -41 % SPU pool CPU, -55 % sys, involuntary switches 700-1200 → 0, main thread -6 %.** The difference
-  between the pool on 16 and on 4 vCPUs (35 vs 15 ms/frame for the same tasks) is CPU that grows into idle
-  cores: yield-spinning, not work.
-- **Core-starved (4 vCPU): no CPU change (43.9 vs 43.9), fps unchanged within noise (59.8 vs 59.2), the
-  tasks' run-queue wait falls from 85 to 22-25 ms/frame** (they wait in the slot queue instead).
-- So the slots remove the spin and the scheduler churn; they do not make the SPU work itself cheaper
-  (~15 ms/frame of real job work on this PC).
-- Scheduler counters at the end of the run (`task pool: ... slots=6 direct=43367 queued=234036
-  overflow=4 blocks=0`): most tasks were taken by the worker that finished the previous one (no
-  hand-off), **no job-runner task ever blocked** in a channel wait or WAIT_SIGNAL, and the stall monitor
-  had to start a task past the limit only 4 times in ~4 minutes of slot segments. So the bounded model fits
-  this workload; the safety valve is there for other titles.
-- Summary tables: `docs/research/data/ab_slots_1.txt`.
-
 ## 3. Compile strategy
 
 - **-O1 vs -O2 on lifted PPU code: small.** Static arm64 counts (NDK clang 19, `-mcpu=cortex-a78`):
@@ -323,28 +271,43 @@ SPU tasks per frame stayed at 38-39.4 in every segment (the work is the same).
   0 with). The current placement (release before the label/put publish, acquire after reading put) is
   already the minimal one for that protocol; no cheaper placement found.
 
-## 12. Queued measurements (blocked: `<build-host>` offline, X6 off limits)
+## 6. How other designs handle these costs (facts only; no code taken)
 
-**`<build-host>` (when back; own workspace `~/ag/engine`, `flock -s` to build, `flock -x` to measure):**
-1. Port `research/spu-slots` and `research/spu-xfloat` onto the merged tree (`python3 tools/research/
-   apply_spu_slots.py ~/ag/engine/ps3recomp`; the xfloat change is a plain patch of `spu_helpers.h` and
-   `spu_workload.c`), build x86 with `-DPS3RECOMP_SPU_EXTRA...` as in `rn_ag_setup.sh` plus, for the audio
-   programs, `-DSPU_XFLOAT_APPROX_SWITCH` on the `spu_3cf4c9b0...` and `flashpic` TUs.
-2. The baseline on the phone's data set (no patch/DLC → st020; REVIEW R3), then
-   `eng_abrun.sh` ABBA segments: pool vs slots 6, and xfloat 0/1, on all cores and on `taskset -c 0,1`.
-3. Android build of the same (`-DPORT_RECOMP_OPT=-O1;-g0 -DPORT_ANDROID_CPU=cortex-a78`).
+**RPCS3 / ARMSX3** (GPL; read for facts only; ARMSX3 is the RPCS3-derived Android build on this phone):
+- SPURS is not HLE'd per task: RPCS3 runs the SPURS kernel itself on its SPU threads, so the host runs at
+  most one thread per SPU of the SPURS instance ("Max SPURS Threads", default 6). A task that waits is
+  switched out by the SPURS kernel on its SPU, not parked on a host thread of its own.
+- Its accuracy defaults trade exactness for speed (`rpcs3/Emu/system_config.h`, master, read 2026-12-01):
+  "SPU XFloat Accuracy" = approximate; "PPU Accurate Non-Java Mode" = false; "PPU Accurate Vector NaN
+  Values" = false ("PPU Vector NaN Handling" = true); "PPU Set Saturation Bit" = false; "PPU Set FPCC Bits"
+  = false; "Use Accurate DFMA" = true; "SPU loop detection" = false; "SPU Block Size" = safe;
+  "Preferred SPU Threads" = 0. ARMSX3 reaches ~20 fps with rendering in this game on the X6 with these
+  kinds of settings (§1.1), which is a working existence proof that approximate SPU floats and non-exact
+  VMX NJ/NaN handling are acceptable for this title on this phone.
+- PPU and SPU code are JIT-compiled by LLVM per function/block with guest registers in LLVM values inside
+  a function, so the host register allocator keeps them in registers between guest calls.
 
-**X6 (only when the user allows):** `tools/x6_battle.sh` (now with the real window), with env
-`PS3RECOMP_SPU_TASK_SLOTS_CTL=/data/local/tmp/b4s/ps3/run/slots.ctl` and
-`PS3RECOMP_SPU_XFLOAT_CTL=.../xfloat.ctl` so one boot can alternate modes; record per segment:
-- `utime/stime`, `minflt/majflt`, `voluntary/nonvoluntary_ctxt_switches`, `schedstat` run delay per
-  thread (the fields `eng_battle.sh` snapshots), and `/proc/vmstat` deltas (`pgscan_direct`,
-  `allocstall*`, `pswpin/out`: the phone had 3.4 GB in swap);
-- `scaling_cur_freq`/`scaling_max_freq` of cpu4-7 every 5 s;
-- `simpleperf record -g -t <pool tid>` for 10 s in a pool segment, to attribute the 86 ms/frame of sys;
-- configs to compare: slots 4 on cpu4-7; slots 6 unpinned; slots 4 on cpu4-7 + audio/minor threads on
-  cpu0-3; xfloat 1 on the audio programs.
-- Run it as the APK (top-app cgroup) or note the cgroup (`/proc/<pid>/cgroup`), as REVIEW R3.5 asks.
+**XenonRecomp** (hedge-dev, MIT; static recompiler for Xbox 360 PPC64 + VMX128, the closest relative of
+ps3recomp's PPU side; README read 2026-12-01):
+- Optional "optimizations" turn CTR, XER, the reservation, CR, non-argument and non-volatile registers into
+  C locals "as they never leave the function scope", valid when the game does not violate the ABI; "the
+  local variable optimization particularly introduces the most improvements" and cut Unleashed Recompiled's
+  executable by ~20 MB. `skip_lr` drops the link register when the game does not use exceptions. The README
+  recommends enabling them only after a recompilation runs correctly.
+- Vector registers are kept with the whole 16-byte vector reversed ("instead of swapping individual 32-bit
+  elements, the recompiler chooses to reverse the entire 16-byte vector"), so VMX ops map to host SIMD ops;
+  ARM64 builds use SIMD Everywhere. It notes that VMX always flushes denormals.
+
+**What fits ps3recomp** (a static recompiler with an exact-semantics bias):
+1. A SPURS-like bounded task scheduler (prototyped, §10): the RPCS3 fact that only ~6 SPU host threads
+   exist is the model.
+2. XenonRecomp's register-as-local options map directly onto `ppu_lifter.py`'s per-function output: the
+   function already copies callee-saved GPRs into `_cs_N` locals; CR/XER/CTR as locals plus dead-flag
+   elimination are the cheapest part, non-volatile GPRs as locals the biggest.
+3. Approximate SPU xfloat (host round-to-nearest with FZ, range fix-ups only) as an opt-in mode, as
+   RPCS3's default. Note: the existing `SPU_FLOAT_RZ` FPCR mode breaks this game (memory note 2026-11-30),
+   so any approximate mode needs its own correctness run before it counts.
+4. Whole-vector-reversed VR storage + FPCR FZ/DN around VMX blocks for the PPU's VMX code.
 
 ## 9. Candidates, ranked by expected X6 effect
 
@@ -367,6 +330,44 @@ fps). **[M]** = measured here (on x86, this PC); **[E]** = estimated (reasoning 
 | 12 | Whole-lift -O2/-O3, LTO | <= 5 %, not affordable (RAM) | high | - | rejected |
 | 13 | Native zlib inflate | 0 in battle (loading only) | low | low | [M] no zlib task in the battle log |
 | 14 | A JIT (LLVM, RPCS3-style) | - | very high | - | out of scope for a static recompiler; its techniques are in #1-#3 |
+
+## 10. Prototype A/B results (this PC, WSL, interleaved in one run)
+
+Method: `tools/research/eng_abrun.sh` boots once into battle (st018) and then measures alternating 25-s
+segments, switching the scheduler at run time through a control file (ABBA order, 4 s settle before each
+segment). Base binary = the 2026-11-26 local build; variants relink its objects with only the changed
+runtime TUs (`eng_variant.sh`), so the lift is byte-identical in both arms. Numbers per frame; vsync cap
+60 fps. Raw data: `F:\basara_work\eng_runs\<tag>` (not in the repo: run logs).
+
+### 10.1 `research/spu-slots`: N run slots instead of a thread per task (`ab_slots_1`) [M]
+
+| segment | host CPUs | scheduler | fps | process CPU | sys | SPU pool | pool invol. switches | pool run-queue wait | main |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | 16 vCPU | pool | 59.7 | 69.5 | 9.7 | 37.0 | 1203 | 9.8 | 11.70 |
+| 2 | 16 vCPU | 6 slots | 60.0 | 53.7 | 4.0 | 20.5 | 0 | 0.0 | 10.77 |
+| 3 | 16 vCPU | 6 slots | 60.0 | 54.0 | 4.0 | 20.6 | 0 | 0.0 | 10.80 |
+| 4 | 16 vCPU | pool | 59.5 | 66.4 | 8.4 | 33.4 | 684 | 9.1 | 11.27 |
+| 5 | 4 vCPU (0,2,4,6) | pool | 59.9 | 43.9 | 2.6 | 15.2 | 103 | 85.4 | 9.28 |
+| 6 | 4 vCPU | 6 slots | 58.4 | 43.9 | 2.3 | 14.9 | 62 | 25.3 | 9.41 |
+| 7 | 4 vCPU | 6 slots | 60.0 | 44.0 | 2.1 | 11.7 | 40 | 22.4 | 9.50 |
+| 8 | 4 vCPU | pool | 59.7 | 43.7 | 2.3 | 15.1 | 92 | 84.8 | 9.21 |
+
+SPU tasks per frame stayed at 38-39.4 in every segment (the work is the same).
+
+- **With idle cores (16 vCPU): -21 % process CPU (68.0 → 53.9 ms/frame, medians of the ABBA pairs),
+  -41 % SPU pool CPU, -55 % sys, involuntary switches 700-1200 → 0, main thread -6 %.** The difference
+  between the pool on 16 and on 4 vCPUs (35 vs 15 ms/frame for the same tasks) is CPU that grows into idle
+  cores: yield-spinning, not work.
+- **Core-starved (4 vCPU): no CPU change (43.9 vs 43.9), fps unchanged within noise (59.8 vs 59.2), the
+  tasks' run-queue wait falls from 85 to 22-25 ms/frame** (they wait in the slot queue instead).
+- So the slots remove the spin and the scheduler churn; they do not make the SPU work itself cheaper
+  (~15 ms/frame of real job work on this PC).
+- Scheduler counters at the end of the run (`task pool: ... slots=6 direct=43367 queued=234036
+  overflow=4 blocks=0`): most tasks were taken by the worker that finished the previous one (no
+  hand-off), **no job-runner task ever blocked** in a channel wait or WAIT_SIGNAL, and the stall monitor
+  had to start a task past the limit only 4 times in ~4 minutes of slot segments. So the bounded model fits
+  this workload; the safety valve is there for other titles.
+- Summary tables: `docs/research/data/ab_slots_1.txt`.
 
 ### 10.2 `research/spu-xfloat` on the audio programs, and the slots when core-starved (`ab_sx_1`) [M]
 
@@ -476,3 +477,26 @@ pressure and in the APK's top-app cgroup.
   tree, build for Android, and measure on the X6 when allowed (§12). If CPU-only battle reaches **≥ 32 fps**
   with them, the lifter work (VMX lowering first, then flags/locals) is worth doing and the gate is in
   reach; below ~28 fps, stop the PS3 base.
+
+## 12. Queued measurements (blocked: `<build-host>` offline, X6 off limits)
+
+**`<build-host>` (when back; own workspace `~/ag/engine`, `flock -s` to build, `flock -x` to measure):**
+1. Port `research/spu-slots` and `research/spu-xfloat` onto the merged tree (`python3 tools/research/
+   apply_spu_slots.py ~/ag/engine/ps3recomp`; the xfloat change is a plain patch of `spu_helpers.h` and
+   `spu_workload.c`), build x86 with `-DPS3RECOMP_SPU_EXTRA...` as in `rn_ag_setup.sh` plus, for the audio
+   programs, `-DSPU_XFLOAT_APPROX_SWITCH` on the `spu_3cf4c9b0...` and `flashpic` TUs.
+2. The baseline on the phone's data set (no patch/DLC → st020; REVIEW R3), then
+   `eng_abrun.sh` ABBA segments: pool vs slots 6, and xfloat 0/1, on all cores and on `taskset -c 0,1`.
+3. Android build of the same (`-DPORT_RECOMP_OPT=-O1;-g0 -DPORT_ANDROID_CPU=cortex-a78`).
+
+**X6 (only when the user allows):** `tools/x6_battle.sh` (now with the real window), with env
+`PS3RECOMP_SPU_TASK_SLOTS_CTL=/data/local/tmp/b4s/ps3/run/slots.ctl` and
+`PS3RECOMP_SPU_XFLOAT_CTL=.../xfloat.ctl` so one boot can alternate modes; record per segment:
+- `utime/stime`, `minflt/majflt`, `voluntary/nonvoluntary_ctxt_switches`, `schedstat` run delay per
+  thread (the fields `eng_battle.sh` snapshots), and `/proc/vmstat` deltas (`pgscan_direct`,
+  `allocstall*`, `pswpin/out`: the phone had 3.4 GB in swap);
+- `scaling_cur_freq`/`scaling_max_freq` of cpu4-7 every 5 s;
+- `simpleperf record -g -t <pool tid>` for 10 s in a pool segment, to attribute the 86 ms/frame of sys;
+- configs to compare: slots 4 on cpu4-7; slots 6 unpinned; slots 4 on cpu4-7 + audio/minor threads on
+  cpu0-3; xfloat 1 on the audio programs.
+- Run it as the APK (top-app cgroup) or note the cgroup (`/proc/<pid>/cgroup`), as REVIEW R3.5 asks.
