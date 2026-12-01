@@ -258,3 +258,48 @@ SPU tasks per frame stayed at 38-39.4 in every segment (the work is the same).
   elimination, callee-saved and non-argument GPRs as locals (XenonRecomp's opt-in flags), the VMX
   lowering of section 2, and a cheaper `PPU_MM_SNAP` (one pointer to a struct of the memory-model
   globals instead of ~10 GOT loads per call). Each needs a re-lift and a full rebuild (`<build-host>`).
+
+## 4. SPU side
+
+- **What runs in battle** [M, logs]: ~39 SPURS tasks per frame, all of them the MT Framework job runner
+  (`spu_execute2_task`, image `spu_76bc0d5c...`, taskset 0x14989C80), plus job-chain jobs (physics) and the
+  MultiStream audio programs on a raw SPU thread (`spu_3cf4c9b0...` DSP, `mstreami3dl2`, `flashatrac`).
+  The ~1,150 zlib inflate tasks are a loading workload; none run in the battle window, so a native
+  inflate (host zlib/libdeflate) would shorten loads, not battle frames.
+- **Scheduling/HLE overhead** is the big item and is addressed by the slots (§10.1).
+- **SPU float exactness.** The lifter emits one helper per SPU float op. The exact helpers reproduce the
+  SPU's truncation rounding and extended range: on arm64 one `fa` is ~15-20 NEON instructions and one
+  `fma` ~30 (a double-precision Fast2Sum per half), against 1 instruction for the host op. The hottest
+  MultiStream function (`..._spu_func_00005088`, an FFT butterfly) is 16 fa/fs + 6 fm + 6 fma/fms per
+  iteration. `SPU_FLOAT_RZ` (host FPCR round-toward-zero) was the existing fast mode and breaks this game.
+  `research/spu-xfloat` adds an approximate mode (host round-to-nearest, SPU zero rules only), RPCS3's
+  default trade, opt-in per lifted program: measured on the audio programs in §10.2.
+- **Lifted SPU code keeps registers in `ctx->gpr[]` too.** Every `spu_ls_write128` is a byte store into
+  `ctx->ls`, which may alias `ctx->gpr` (char aliasing), so register values are reloaded after each LS
+  store. Registers as locals (as for the PPU) would let a loop like the FFT above stay in NEON registers.
+- **Channels/DMA**: `mfc_do_transfer`, `spu_wrch`, `mfc_submit`, `mfc_for` are 0.3-2.5 % each of the
+  process on x86 after the merged fast paths; not a priority.
+- **Native replacements**: the MultiStream DSP (I3DL2 reverb, mixing, ATRAC decode in `flashatrac`) is a
+  well-defined workload that could be replaced by host code, but it needs its exact algorithm; approximate
+  floats get most of the speed at a fraction of the cost. Physics jobs: no; game logic depends on them.
+
+## 5. Threading on 4 big + 4 little cores
+
+- **Thread count**: the pool runs one host thread per running task (40-45 in battle). Bounded slots
+  (6, like the PS3's SPUs) remove the yield storms and scheduler churn (§10.1). On the X6 the pool threads'
+  kernel time is 86 ms/frame (47 % of their CPU); the slots should remove most of it [E: not measurable
+  without the phone; the PC shows the mechanism, not the X6 magnitude].
+- **Placement**: the slot workers take an affinity list (`PS3RECOMP_SPU_TASK_CPUS`); on the X6 the A78s
+  are cpu4-7 (`scaling_max_freq` 2.4 GHz in `thermal.txt`), the A55s cpu0-3. Proposal to measure: main
+  PPU, nativeFiber and the slots on cpu4-7, the MultiStream raw SPU and the minor PPU threads on cpu0-3
+  (audio is real-time-bound, not frame-bound). With RSX later, one A78 for it.
+- **Spin vs futex**: slot workers spin 50 us before sleeping on their own condvar; `ts_lock`,
+  `WrOutMbox` and the DMA repeat-poll still use `sched_yield` spins (`Sleep(0)`/`SwitchToThread`) and should
+  become futex waits or bounded spins; with the slots the measured involuntary switches are already ~0 on
+  16 vCPUs.
+- **Sleep granularity**: `Sleep(1)` in the DMA poll back-off and `usleep(1000)` loops in cellSpurs cost a
+  full millisecond plus timer slack (50 us default on Android); on the frame's critical path that is 3.5 %
+  of a 28.6 ms frame per occurrence.
+- **Barriers**: required on ARM (the X6 FIFO stress test: 189,914 stale reads per 2M rounds without them,
+  0 with). The current placement (release before the label/put publish, acquire after reading put) is
+  already the minimal one for that protocol; no cheaper placement found.
