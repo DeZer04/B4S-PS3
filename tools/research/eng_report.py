@@ -174,9 +174,17 @@ def extras(d, flips):
         if "qwait_us_total" in a and "queued" in a:
             dq = int(b["queued"]) - int(a["queued"])
             out["slots_qwait_us_mean"] = (int(b["qwait_us_total"]) - int(a["qwait_us_total"])) / dq if dq > 0 else 0.0
-        for k in ("task_us_avg", "stall_us", "qwait_us_max"):
+        for k in ("task_us_avg", "stall_us", "qwait_us_max"):   # qwait_us_max: the last 250-ms CTL window only
             if k in b:
                 out["slots_" + k] = int(b[k])
+        if "qwait_hist" in a and "qwait_hist" in b:
+            # The cumulative histogram gives the segment's max queue wait to within 2x (its top non-empty bucket)
+            # and the count of long waits (>= 16 ms, i.e. a frame or more) per frame (review R22).
+            dh = [int(y) - int(x) for x, y in zip(a["qwait_hist"].split(","), b["qwait_hist"].split(","))]
+            lims = ["<1", "<2", "<4", "<8", "<16", "<32", "<64", ">=64"]
+            top = max((i for i, v in enumerate(dh) if v > 0), default=None)
+            out["slots_qwait_top"] = lims[top] if top is not None else "-"
+            out["slots_qwait_ge16_per_frame"] = sum(dh[5:]) / float(flips)
     x0, x1 = os.path.join(d, "xf0.txt"), os.path.join(d, "xf1.txt")
     if os.path.exists(x0) and os.path.exists(x1):
         A = {l.split()[0]: kv(l) for l in open(x0) if l.strip() and not l.startswith("site ")}
@@ -210,16 +218,17 @@ def table(dirs):
     print("(ms CPU per frame; p.inv = pool involuntary switches/frame; rqw = run-queue wait ms/frame; t/f = SPU tasks/frame)")
     ex = [(os.path.basename(d.rstrip("/"))[:24], extras(d, analyse(d)["flips"])) for d in dirs]
     if any(e for _, e in ex):
-        print("%-24s %7s %7s %6s %6s %7s %6s %6s %7s %7s %7s" % ("segment", "aud.b/s", "aud.nz/s", "nonfin", "clip",
-              "rms", "peak", "0run", "ovf/f", "blk/f", "qwait"))
+        print("%-24s %7s %7s %6s %6s %7s %6s %6s %7s %7s %7s %6s %7s" % ("segment", "aud.b/s", "aud.nz/s", "nonfin", "clip",
+              "rms", "peak", "0run", "ovf/f", "blk/f", "qwait", "qw.max", "qw16/f"))
         for name, e in ex:
             g = lambda k, f="%.1f": (f % e[k]) if k in e else "-"
-            print("%-24s %7s %7s %6s %6s %7s %6s %6s %7s %7s %7s" % (name, g("audio_blocks_s"), g("audio_nz_s"),
+            print("%-24s %7s %7s %6s %6s %7s %6s %6s %7s %7s %7s %6s %7s" % (name, g("audio_blocks_s"), g("audio_nz_s"),
                   g("audio_nonfinite", "%d"), g("audio_clipped", "%d"), g("audio_rms", "%.4f"), g("audio_peak", "%.3f"),
                   g("audio_zero_run", "%d"), g("slots_overflow_per_frame", "%.3f"), g("slots_blocks_per_frame", "%.3f"),
-                  g("slots_qwait_us_mean", "%.0f")))
+                  g("slots_qwait_us_mean", "%.0f"), g("slots_qwait_top", "%s"), g("slots_qwait_ge16_per_frame", "%.4f")))
         print("(audio: port blocks/s consumed and with data, real time = 187.5 per port; ovf/f, blk/f = slot valve "
-              "and blocking-wait releases per frame; qwait = mean queue wait in us)")
+              "and blocking-wait releases per frame; qwait = mean queue wait in us; qw.max = the segment's longest "
+              "queue wait as a histogram bucket in ms; qw16/f = queue waits >= 16 ms per frame)")
         sh = [(n, e) for n, e in ex if any(k.startswith("shadow_") and k.endswith("_lanes") and e[k] for k in e)]
         for name, e in sh:
             print("shadow %s: " % name + " ".join("%s=%s" % (k[7:], e[k]) for k in sorted(e) if k.startswith("shadow_")))

@@ -116,8 +116,8 @@ if os.path.exists(os.path.join(d, "cgroup.txt")):
     print("cgroup/cpuset: " + " | ".join(l.strip() for l in open(os.path.join(d, "cgroup.txt")) if l.strip())[:300])
 
 hdr = ("segment", "fps", "proc", "sys", "main", "m.rqw", "spu", "fiber", "audio", "rsx", "A55%", "A78%", "t/f",
-       "ovf/f", "qw.mean", "qw.max", "aud.b/s", "aud.nz/s", "dscan", "c4MHz", "cap")
-print("%-22s %6s %6s %5s %6s %6s %6s %6s %6s %5s %5s %5s %6s %6s %7s %7s %7s %8s %6s %6s %4s" % hdr)
+       "ovf/f", "qw.mean", "qw.max", "qw16/f", "aud.b/s", "aud.nz/s", "dscan", "c4MHz", "cap")
+print("%-22s %6s %6s %5s %6s %6s %6s %6s %6s %5s %5s %5s %6s %6s %7s %7s %7s %7s %8s %6s %6s %4s" % hdr)
 segs = []
 for seg in sorted(x for x in os.listdir(d) if x.startswith("seg")):
     S = os.path.join(d, seg)
@@ -152,7 +152,7 @@ for seg in sorted(x for x in os.listdir(d) if x.startswith("seg")):
         idle = sum(cp1[c][1] - cp0[c][1] for c in cpus if c in cp1 and c in cp0)
         return 100.0 * (tot - idle) / tot if tot else float("nan")
 
-    tpf, ovf, qmean, qmax = float("nan"), float("nan"), float("nan"), "-"
+    tpf, ovf, qmean, qmax, q16 = float("nan"), float("nan"), float("nan"), "-", float("nan")
     if os.path.exists(os.path.join(S, "slots0")) and os.path.exists(os.path.join(S, "slots1")):
         a, b = kv(open(os.path.join(S, "slots0")).read()), kv(open(os.path.join(S, "slots1")).read())
         ovf = (int(b["overflow"]) - int(a["overflow"])) / flips
@@ -168,6 +168,7 @@ for seg in sorted(x for x in os.listdir(d) if x.startswith("seg")):
             lims = ["<1", "<2", "<4", "<8", "<16", "<32", "<64", ">=64"]
             top = max((i for i, v in enumerate(dh) if v > 0), default=None)
             qmax = lims[top] if top is not None else "-"
+            q16 = sum(dh[5:]) / flips             # queue waits >= 16 ms (a frame or more) per frame
     if tpf != tpf:
         k0 = open(os.path.join(S, "tasks0")).read().strip(); k1 = open(os.path.join(S, "tasks1")).read().strip()
         if k0.isdigit() and k1.isdigit():
@@ -180,15 +181,15 @@ for seg in sorted(x for x in os.listdir(d) if x.startswith("seg")):
     fr = [f for f in freq if u0 <= f[0] <= u1]
     c4 = sum(f[1] for f in fr) / len(fr) / 1000.0 if fr else float("nan")
     capchg = "CHG" if fr and (len(set(f[2] for f in fr)) > 1 or len(set(f[4] for f in fr)) > 1) else "ok"
-    print("%-22s %6.2f %6.1f %5.1f %6.1f %6.2f %6.1f %6.1f %6.1f %5.1f %5.0f %5.0f %6.1f %6.3f %7.1f %7s %7.1f %8.1f %6d %6.0f %4s%s" % (
+    print("%-22s %6.2f %6.1f %5.1f %6.1f %6.2f %6.1f %6.1f %6.1f %5.1f %5.0f %5.0f %6.1f %6.3f %7.1f %7s %7.4f %7.1f %8.1f %6d %6.0f %4s%s" % (
         seg[:22], fps, proc, psys, cats.get("main", 0), mrq, cats.get("spu", 0), cats.get("fiber", 0), cats.get("audio", 0),
-        cats.get("rsx", 0), busy(range(0, 4)), busy(range(4, 8)), tpf, ovf, qmean, qmax, ab, anz, dscan, c4, capchg,
+        cats.get("rsx", 0), busy(range(0, 4)), busy(range(4, 8)), tpf, ovf, qmean, qmax, q16, ab, anz, dscan, c4, capchg,
         "  INVALID (%s)" % inval if inval else ""))
     m = re.match(r"seg(\d+)_m(\d+)_c([0-9a-fA-F]+)_x(\d)", seg)
     if m and not inval and capchg != "CHG":
         segs.append((int(m.group(1)), int(m.group(2)), m.group(3), int(m.group(4)), fps, proc, anz))
 print("(ms CPU per frame; m.rqw = main run-queue wait ms/frame; t/f = SPU tasks/frame; ovf/f = slot valve per frame;\n"
-      " qw = queue wait ms (mean, and the top histogram bucket); aud = audio port blocks/s, real time 187.5; dscan =\n"
+      " qw = queue wait ms (mean, and the top histogram bucket = the segment max to 2x; qw16/f = waits >= 16 ms per frame); aud = audio port blocks/s, real time 187.5; dscan =\n"
       " direct-reclaim pages; c4MHz = mean cpu4 clock; cap CHG = the cpu4/7 cap changed inside the segment)")
 print("\nTime-term fits (INVALID and CHG segments left out):")
 for mask in sorted(set(s[2] for s in segs)):
