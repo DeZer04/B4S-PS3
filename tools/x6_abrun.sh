@@ -1,22 +1,21 @@
 #!/system/bin/sh
-# In-run A/B on the Poco X6 (review R19; NOT RUN YET: the phone is off limits until the user allows it).
-# A mksh port of tools/research/eng_abrun.sh plus the battle route of tools/x6_battle.sh. It needs a build with
-# research/spu-slots, research/spu-xfloat and research/audio-stats (the CTL files and PS3_AUDIO_STATS).
+# In-run A/B on the Poco X6 (review R19/R24). A mksh port of tools/research/eng_abrun.sh plus the battle route of
+# tools/x6_battle.sh. It needs a build of research/x6-build (slots CTL, xfloat CTL, PS3_AUDIO_STATS, thread names).
 #
-#   setsid nohup sh /data/local/tmp/b4s/ps3/x6_abrun.sh TAG SEG_S "MODE:MASK:XF ..." [WARMUP_S] > .../x6_ab_TAG.out 2>&1 &
+#   setsid nohup sh /data/local/tmp/b4s/ps3/x6_abrun.sh TAG SEG_S "MODE:MASK:XF[:SLOTMASK] ..." [WARMUP_S] > .../x6_ab_TAG.out 2>&1 &
 #   MODE: slots (0 = the task pool, N = N run slots)    MASK: hex CPU mask for every game thread (ff = all,
-#   7f = cpu0-6 (one A78 left for the renderer), f0 = the A78s)    XF: 0/1 approximate audio floats
-#   e.g. "0:ff:0 6:ff:0 6:ff:0 0:ff:0 4:ff:0 6:ff:0 6:ff:0 4:ff:0 6:ff:1 6:ff:0 6:ff:0 6:ff:1 0:7f:0 6:7f:0 6:7f:0 0:7f:0"
-#   Slots pinned to the A78s: set PS3RECOMP_SPU_TASK_CPUS=4-7 in the environment of this script.
+#   7f = cpu0-6: one A78 left for the renderer)    XF: 0/1 approximate audio floats
+#   SLOTMASK: optional hex mask re-applied to the slot workers after MASK (e.g. f0 = the A78s, 70 = cpu4-6);
+#   new workers pin themselves when PS3RECOMP_SPU_TASK_CPUS (a list, e.g. 4-6) is in this script's environment.
+#   e.g. "0:ff:0 6:ff:0 6:ff:0 0:ff:0 4:ff:0:f0 6:ff:0 6:ff:0 4:ff:0:f0 6:ff:1 6:ff:0 6:ff:0 6:ff:1 0:7f:0 6:7f:0 6:7f:0 0:7f:0"
 #
-# Every snapshot is a few `cat`s of /proc (no per-thread sed/cut loop: that took 6-8 s inside the window,
-# review R19); the counts (flips, uptime) are taken first, then the dumps. Per segment directory:
-#   info (mode, mask, xf, flips, uptime at both ends), task0/1 (all threads' stat lines), sched0/1
-#   (schedstat), ctxt0/1 (voluntary/nonvoluntary switches), cpu0/1 (/proc/stat per CPU), vmstat0/1,
-#   slots0/1 and xf0/1 (the scheduler's and the shadow counters), tasks0/1 (the pool's task counter).
-# Run-wide: freq.txt (uptime, cur/max of cpu0/4/7 every 5 s, in a background loop), audio_stats.txt,
-# cgroup.txt, meminfo0.txt, run.log. Analyse on the PC with tools/x6_abreport.py OUT_DIR.
-P=${X6_P:-/data/local/tmp/b4s/ps3}; R=$P/run; TAG=${1:-ab}; SEG=${2:-25}; SEGS=$3; WARM=${4:-120}; GAP=${GAP:-10}
+# Snapshots are a few cat/grep calls (counts first, then the dumps). Per segment directory: info (mode, mask,
+# xf, uptime and flips at both ends, resync counts, Cpus_allowed_list), task0/1 (all threads' stat lines),
+# sched0/1, ctxt0/1, cpu0/1 (/proc/stat), vmstat0/1, slots0/1, xf0/1, tasks0/1 and INVALID when the
+# segment had a FIFO resync or < 50 % of the previous segment's flips. Run-wide: pid, freq.txt (every 5 s),
+# cgroup.txt, meminfo0/1.txt, audio_stats.txt, run.log. Analyse on the PC: tools/x6_abreport.py OUT_DIR.
+# Aborts: free space < 250 MB on /data, cpu4-7 not allowed for the game, two segments in a row without flips.
+P=${X6_P:-/data/local/tmp/b4s/ps3}; R=$P/run; TAG=${1:-ab}; SEG=${2:-30}; SEGS=$3; WARM=${4:-300}; GAP=${GAP:-10}
 OUT=$R/ab_$TAG; mkdir -p $OUT; PADF=$R/pad.txt; : > $PADF
 CTL=$R/slots.ctl; XCTL=$R/xfloat.ctl; AST=$R/audio_stats.txt
 echo 0 > $CTL; echo 0 > $XCTL; : > $AST
@@ -24,10 +23,17 @@ export PS3_VFS_ROOT=${X6_DISC:-/sdcard/PS3/games/BLJM61248} PS3_DEV_FLASH=$P/dev
 export PS3_TITLE=BLJM61248 PAD_ALWAYS_CHANGE=1 PAD_FILE=$PADF PS3_RSX_NULL_NODRAW=1 PS3_VERBOSE=0 PS3RECOMP_SPU_TASK_POOL=1
 export GCM_PARK_GRACE_MS=${GCM_PARK_GRACE_MS:-5000}
 export PS3RECOMP_SPU_TASK_SLOTS_CTL=$CTL PS3RECOMP_SPU_XFLOAT_CTL=$XCTL PS3_AUDIO_STATS=$AST
+lowspace() { set -- $(df -k ${X6_DATA:-/data} | tail -n 1); [ "$4" -lt 250000 ]; }
+bigok() { case "$1" in *4*|*5*|*6*|*7*) return 0;; esac; return 1; }   # a CPU list that allows an A78
+self_cpus=$(grep Cpus_allowed_list /proc/self/status | cut -f2)
+bigok "$self_cpus" || { echo "abort: this shell may not use cpu4-7 (Cpus_allowed_list $self_cpus): wrong cgroup"; exit 1; }
+lowspace && { echo "abort: less than 250 MB free on /data"; exit 1; }
 cd $R
 if [ -n "$X6_DRYRUN_PID" ]; then G=$X6_DRYRUN_PID; else ${X6_BIN:-$P/MyGameRecomp} $P/EBOOT.elf > $R/run.log 2>&1 & G=$!; fi
 T0=$(date +%s); echo "pid=$G t0=$T0 seg=$SEG warmup=$WARM segs=$SEGS"
-cat /proc/$G/cgroup > $OUT/cgroup.txt 2>&1; cat /proc/$G/cpuset >> $OUT/cgroup.txt 2>&1; cat /proc/meminfo > $OUT/meminfo0.txt
+echo $G > $OUT/pid
+{ cat /proc/$G/cgroup; echo "cpuset: $(cat /proc/$G/cpuset 2>/dev/null)"; grep Cpus_allowed_list /proc/$G/status; } > $OUT/cgroup.txt 2>&1
+cat /proc/meminfo > $OUT/meminfo0.txt
 up() { cut -d' ' -f1 /proc/uptime; }
 seen() { grep -q -F "$1" $R/run.log; }
 freqlog() {
@@ -39,8 +45,9 @@ freqlog() {
 freqlog &
 # snap DIR N: counts first, then the raw dumps
 snap() {
-  u=$(up); c=$(grep -c SetPrepareFlip $R/run.log); k=$(grep -o "task pool: tasks=[0-9]*" $R/run.log | tail -n 1 | cut -d= -f2)
-  echo "u$2=$u c$2=$c" >> $1/info
+  u=$(up); c=$(grep -c SetPrepareFlip $R/run.log); rs=$(grep -c "FIFO resync" $R/run.log)
+  k=$(grep -o "task pool: tasks=[0-9]*" $R/run.log | tail -n 1 | cut -d= -f2)
+  echo "u$2=$u c$2=$c r$2=$rs" >> $1/info
   echo "$k" > $1/tasks$2
   cat /proc/$G/task/*/stat > $1/task$2 2>/dev/null
   grep -H "" /proc/$G/task/*/schedstat > $1/sched$2 2>/dev/null
@@ -69,6 +76,7 @@ while :; do
   now=$(( $(date +%s) - T0 ))
   kill -0 $G 2>/dev/null || { echo "t=$now game exited"; break; }
   [ $now -gt ${TMAX:-2400} ] && { echo "t=$now timeout in phase $PH"; break; }
+  lowspace && { echo "t=$now free space < 250 MB: abort"; break; }
   if seen "$MS" || { [ $PH = 8 ] && seen "sound/voice/v3_h_0"; }; then
     echo "t=$now milestone $MS"
     [ $PH = 8 ] && { TB=$now; INB=1; break; }
@@ -83,26 +91,43 @@ while :; do
   sleep 1
 done
 if [ $INB = 1 ]; then
-  echo "battle at t=$TB; warm-up ${WARM}s (watch freq.txt for a steady cap)"
+  echo "battle at t=$TB; warm-up ${WARM}s (check freq.txt: the cpu4-7 cap must be steady before the segments)"
   sleep $WARM
-  i=0; curmask=""
+  i=0; curmask=""; prevflips=0; zero=0
   for spec in $SEGS; do
     i=$((i + 1))
-    mode=${spec%%:*}; rest=${spec#*:}; mask=${rest%%:*}; xf=${rest#*:}; [ "$xf" = "$rest" ] && xf=0
+    mode=${spec%%:*}; rest=${spec#*:}; mask=${rest%%:*}; rest2=${rest#*:}; xf=${rest2%%:*}; slotmask=${rest2#*:}
+    [ "$rest2" = "$rest" ] && xf=0; [ "$slotmask" = "$rest2" ] && slotmask=${SLOT_MASK:-}
     D=$OUT/$(printf "seg%02d_m%s_c%s_x%s" $i $mode $mask $xf); mkdir -p $D
+    lowspace && { echo "free space < 250 MB: abort before segment $i"; break; }
     echo $mode > $CTL; echo $xf > $XCTL
     [ "$mask" != "$curmask" ] && { taskset -a -p $mask $G > /dev/null 2>&1 || echo "taskset failed: $mask"; curmask=$mask; }
-    echo "seg=$i mode=$mode mask=$mask xf=$xf" > $D/info
+    if [ -n "$slotmask" ]; then   # taskset -a above also re-masked the slot workers: put them back
+      for t in /proc/$G/task/*; do case "$(cat $t/comm 2>/dev/null)" in spuslot*) taskset -p $slotmask ${t##*/} > /dev/null 2>&1;; esac; done
+    fi
+    allowed=$(grep Cpus_allowed_list /proc/$G/status | cut -f2)
+    echo "seg=$i mode=$mode mask=$mask xf=$xf slotmask=$slotmask allowed=$allowed" > $D/info
+    if [ "$mask" != "0f" ] && ! bigok "$allowed"; then echo "abort: cpu4-7 not allowed for the game (Cpus_allowed_list $allowed)"; break; fi
     sleep 4
     kill -0 $G 2>/dev/null || { echo "game gone before segment $i"; break; }
     snap $D 0
     sleep $SEG
     snap $D 1
-    echo "segment $i done: $(cat $D/info | tr '\n' ' ')"
+    c0=$(grep -o "c0=[0-9]*" $D/info | cut -d= -f2); c1=$(grep -o "c1=[0-9]*" $D/info | cut -d= -f2)
+    r0=$(grep -o "r0=[0-9]*" $D/info | cut -d= -f2); r1=$(grep -o "r1=[0-9]*" $D/info | cut -d= -f2)
+    fl=$((c1 - c0))
+    if [ $((r1 - r0)) -gt 0 ]; then echo "FIFO resync x$((r1 - r0))" > $D/INVALID
+    elif [ $fl -eq 0 ]; then echo "no flips" > $D/INVALID
+    elif [ $prevflips -gt 0 ] && [ $((fl * 2)) -lt $prevflips ]; then echo "flips $fl < 50 % of the previous $prevflips" > $D/INVALID; fi
+    [ -f $D/INVALID ] && echo "segment $i INVALID: $(cat $D/INVALID)"
+    [ $fl -eq 0 ] && zero=$((zero + 1)) || zero=0
+    [ $zero -ge 2 ] && { echo "two segments without flips: the game is wedged, abort"; break; }
+    prevflips=$fl
+    echo "segment $i done: $(tr '\n' ' ' < $D/info)"
   done
 fi
 cp $AST $OUT/audio_stats.txt 2>/dev/null
-[ -z "$X6_DRYRUN_PID" ] && { kill -INT $G 2>/dev/null; sleep 5; kill -9 $G 2>/dev/null; }
+[ -z "$X6_DRYRUN_PID" ] && { kill -TERM $G 2>/dev/null; sleep 5; kill -9 $G 2>/dev/null; }
 cp $R/run.log $OUT/run.log 2>/dev/null
 cat /proc/meminfo > $OUT/meminfo1.txt
 echo done
