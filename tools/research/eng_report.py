@@ -38,6 +38,8 @@ def run_info(d):
     pid = re.search(r"pid=(\d+)", open(os.path.join(d, "info.txt")).read()).group(1)
     names = {}
     logp = os.path.join(d, "run.log.gz")
+    if not os.path.exists(logp):
+        logp = os.path.join(d, "..", "run.log.gz")   # eng_abrun.sh segments share the run's log
     log = gzip.open(logp, "rt", errors="replace").read() if os.path.exists(logp) else ""
     guest = dict(re.findall(r'sys_ppu_thread_create tid=(\d+) name="([^"]*)"', log))
     for g, t in re.findall(r"\[THREAD (\d+)\] host thread started.*?hosttid=(\d+)", log):
@@ -52,6 +54,11 @@ def run_info(d):
             seen, fl = 1, 0
         elif "SetPrepareFlip" in line:
             fl += 1
+    tp = os.path.join(d, "tasks.txt")   # eng_abrun.sh: the task counter at both ends of the segment
+    if os.path.exists(tp):
+        k = open(tp).read().split()
+        if len(k) == 2 and k[0].isdigit() and k[1].isdigit():
+            return flips, fps, pid, names, (int(k[1]) - int(k[0])) / float(flips)
     return flips, fps, pid, names, (statistics.median(tpf[-8:]) if tpf else 0.0)
 
 
@@ -75,7 +82,7 @@ def analyse(d):
             r["cat"] = names[tid]
         elif r["comm"].startswith("spupool"):
             r["cat"] = "pool"
-        elif r["comm"] and r["comm"] != "MyGameRecomp":
+        elif r["comm"] and r["comm"] not in ("MyGameRecomp", t1.get(pid, {}).get("comm", "MyGameRecomp")):
             r["cat"] = r["comm"]
         else:
             r["cat"] = "?"
