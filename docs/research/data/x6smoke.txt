@@ -1,0 +1,70 @@
+# x6smoke: merged-tree x86 smoke A/B on <build-host> (2026-12-01 11:11-11:28), binary md5 9853c3278892db67fb3b55cdeb6cdee4
+# st016 + patch/DLC, 18 x 25 s, GCM_PARK_GRACE_MS=5000, flock -x -o; segments MODE:CPUS:XF
+# pid=375821 bin=/home/<builduser>/ag/engx6/build-linux/MyGameRecomp seg=25 segs=0:all:0 0:all:0 6:all:0 0:all:0 0:all:0 6:all:0 6:all:1 6:all:0 6:all:0 6:all:1 0:0,2:0 6:0,2:0 6:0,2:0 0:0,2:0 0:0,2:0 6:0,2:0 0:all:0 0:all:0
+segment                     fps   proc   sys   pool  p.inv  p.rqw   main  m.rqw     2nd    3rd    t/f
+seg01_m0_call_x0          51.89   70.6  70.6   47.2    101   20.4  12.24   0.23     7.2    2.8   39.7
+seg02_m0_call_x0          48.97   75.6  75.6   50.1     78   20.9  13.30   0.24     7.8    3.0   38.9
+seg03_m6_call_x0          57.02   56.9  56.9   33.3      0    0.0  11.47   0.01     6.6    2.6   37.9
+seg04_m0_call_x0          51.44   69.1  69.1   57.8    960   17.4  12.15   0.28     7.2    2.6   38.7
+seg05_m0_call_x0          51.30   69.5  69.5   56.1    788   16.3  12.26   0.25     7.3    2.6   40.3
+seg06_m6_call_x0          57.97   55.9  55.9   33.1      0    0.0  11.20   0.01     6.5    2.6   39.0
+seg07_m6_call_x1          54.71   57.4  57.4   32.4      0    0.0  12.06   0.01     7.1    2.8   39.8
+seg08_m6_call_x0          57.61   55.7  55.7   33.0      0    0.0  11.21   0.01     6.4    2.6   39.2
+seg09_m6_call_x0          59.01   52.1  52.1   30.4      0    0.0  10.91   0.01     6.2    2.4   39.7
+seg10_m6_call_x1          56.29   53.9  53.9   30.4      0    0.0  11.53   0.01     6.9    2.6   38.8
+seg11_m0_c0-2_x0          41.04   39.2  39.2   29.6   6303  263.7   7.08  13.45     5.3    1.8   39.7
+seg12_m6_c0-2_x0          46.33   38.7  38.7   22.4    617   38.8   7.27  10.56     5.4    1.8   39.0
+seg13_m6_c0-2_x0          45.59   39.5  39.5   21.0    522   34.5   7.45  10.81     5.5    1.8   37.8
+seg14_m0_c0-2_x0          39.51   41.1  41.1   30.5   5848  267.3   7.63  13.98     5.7    1.8   39.2
+seg15_m0_c0-2_x0          39.65   40.6  40.6   30.5   6284  274.5   7.46  14.17     5.5    1.8   39.0
+seg16_m6_c0-2_x0          42.34   42.3  42.3   23.0    576   38.3   8.06  11.46     6.1    1.9   38.9
+seg17_m0_call_x0          53.27   66.0  66.0   53.0    865   16.4  11.89   0.21     7.1    2.5   38.8
+seg18_m0_call_x0          50.48   70.3  70.3   57.1    884   18.1  12.37   0.25     7.5    2.6   39.5
+(ms CPU per frame; p.inv = pool involuntary switches/frame; rqw = run-queue wait ms/frame; t/f = SPU tasks/frame)
+segment                  aud.b/s aud.nz/s nonfin   clip     rms   peak   0run   ovf/f   blk/f   qwait qw.max  qw16/f
+seg01_m0_call_x0           187.4   120.2      0      0  0.0149  0.512      9   0.000   0.000       0      -  0.0000
+seg02_m0_call_x0           187.4   115.1      0      0  0.0148  0.200      9   0.000   0.000       0      -  0.0000
+seg03_m6_call_x0           187.4   148.3      0      0  0.0160  0.202      8   0.000   0.000    1278     <8  0.0000
+seg04_m0_call_x0           187.4   122.1      0      0  0.0104  0.135      8   0.000   0.000       0      -  0.0000
+seg05_m0_call_x0           187.4   120.9      0      0  0.0128  0.175      8   0.000   0.000       0      -  0.0000
+seg06_m6_call_x0           187.4   153.0      0      0  0.0164  0.195      8   0.000   0.000    1223     <8  0.0000
+seg07_m6_call_x1           187.4   183.4      0      0  0.0169  0.194      8   0.000   0.000    1321    <16  0.0000
+seg08_m6_call_x0           187.4   151.6      0      0  0.0162  0.199      8   0.000   0.000    1234     <8  0.0000
+seg09_m6_call_x0           187.4   156.2      0      0  0.0115  0.145      8   0.000   0.000    1095     <8  0.0000
+seg10_m6_call_x1           187.4   186.2      0      0  0.0173  0.184      1   0.000   0.000    1268     <8  0.0000
+seg11_m0_c0-2_x0           187.4   104.8      0      0  0.0118  0.176      8   0.000   0.000       0      -  0.0000
+seg12_m6_c0-2_x0           187.4   112.7      0      0  0.0141  0.201      8   0.006   0.000    3513    <16  0.0000
+seg13_m6_c0-2_x0           187.4   109.3      0      0  0.0147  0.202      8   0.003   0.000    3572    <16  0.0000
+seg14_m0_c0-2_x0           187.4    98.1      0      0  0.0101  0.194      8   0.000   0.000       0      -  0.0000
+seg15_m0_c0-2_x0           187.4    97.7      0      0  0.0097  0.130      8   0.000   0.000       0      -  0.0000
+seg16_m6_c0-2_x0           187.4   103.2      0      0  0.0124  0.185      8   0.005   0.000    3796    <64  0.0537
+seg17_m0_call_x0           187.4   124.1      0      0  0.0147  0.172      8   0.000   0.000       0      -  0.0000
+seg18_m0_call_x0           187.4   117.8      0      0  0.0114  0.166      8   0.000   0.000       0      -  0.0000
+(audio: port blocks/s consumed and with data, real time = 187.5 per port; ovf/f, blk/f = slot valve and blocking-wait releases per frame; qwait = mean queue wait in us; qw.max = the segment's longest queue wait as a histogram bucket in ms; qw16/f = queue waits >= 16 ms per frame)
+
+cpus 0-2      slots vs pool (exact)       fps            effect   +4.92 (se 0.66, t +7.5), drift -0.70/segment, n=6
+cpus 0-2      slots vs pool (exact)       proc ms/frame  effect   -0.31 (se 0.59, t -0.5), drift +0.66/segment, n=6
+cpus all      slots vs pool (exact)       fps            effect   +6.78 (se 0.80, t +8.5), drift +0.08/segment, n=10
+cpus all      slots vs pool (exact)       proc ms/frame  effect  -15.36 (se 1.60, t -9.6), drift -0.25/segment, n=10
+cpus all      approx vs exact (slots on)  fps            effect   -3.01 (se 0.55, t -5.5), drift +0.30/segment, n=6
+cpus all      approx vs exact (slots on)  proc ms/frame  effect   +1.92 (se 1.33, t +1.4), drift -0.72/segment, n=6
+
+seg01_m0_call_x0   fps 51.89 audio  15.6 ms/f = 0.81 s/s  nz 120.2/s  6.75 ms/block  next pool thread 0.9
+seg02_m0_call_x0   fps 48.97 audio  16.6 ms/f = 0.81 s/s  nz 115.1/s  7.05 ms/block  next pool thread 0.9
+seg03_m6_call_x0   fps 57.02 audio  14.7 ms/f = 0.84 s/s  nz 148.3/s  5.65 ms/block  next pool thread 0.0
+seg04_m0_call_x0   fps 51.44 audio  16.0 ms/f = 0.82 s/s  nz 122.1/s  6.73 ms/block  next pool thread 1.1
+seg05_m0_call_x0   fps 51.30 audio  16.0 ms/f = 0.82 s/s  nz 120.9/s  6.78 ms/block  next pool thread 1.1
+seg06_m6_call_x0   fps 57.97 audio  14.7 ms/f = 0.85 s/s  nz 153.0/s  5.56 ms/block  next pool thread 0.0
+seg07_m6_call_x1   fps 54.71 audio  12.6 ms/f = 0.69 s/s  nz 183.4/s  3.77 ms/block  next pool thread 0.0
+seg08_m6_call_x0   fps 57.61 audio  14.8 ms/f = 0.85 s/s  nz 151.6/s  5.61 ms/block  next pool thread 0.0
+seg09_m6_call_x0   fps 59.01 audio  14.5 ms/f = 0.85 s/s  nz 156.2/s  5.47 ms/block  next pool thread 0.0
+seg10_m6_call_x1   fps 56.29 audio  11.9 ms/f = 0.67 s/s  nz 186.2/s  3.59 ms/block  next pool thread 0.0
+seg11_m0_c0-2_x0   fps 41.04 audio  11.7 ms/f = 0.48 s/s  nz 104.8/s  4.57 ms/block  next pool thread 0.5
+seg12_m6_c0-2_x0   fps 46.33 audio  11.5 ms/f = 0.53 s/s  nz 112.7/s  4.72 ms/block  next pool thread 0.0
+seg13_m6_c0-2_x0   fps 45.59 audio  11.6 ms/f = 0.53 s/s  nz 109.3/s  4.82 ms/block  next pool thread 0.0
+seg14_m0_c0-2_x0   fps 39.51 audio  12.0 ms/f = 0.48 s/s  nz  98.1/s  4.84 ms/block  next pool thread 0.5
+seg15_m0_c0-2_x0   fps 39.65 audio  11.9 ms/f = 0.47 s/s  nz  97.7/s  4.83 ms/block  next pool thread 0.5
+seg16_m6_c0-2_x0   fps 42.34 audio  12.5 ms/f = 0.53 s/s  nz 103.2/s  5.13 ms/block  next pool thread 0.0
+seg17_m0_call_x0   fps 53.27 audio  15.3 ms/f = 0.82 s/s  nz 124.1/s  6.58 ms/block  next pool thread 1.0
+seg18_m0_call_x0   fps 50.48 audio  16.1 ms/f = 0.81 s/s  nz 117.8/s  6.91 ms/block  next pool thread 1.1
+FIFO resync in run.log: 0

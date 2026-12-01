@@ -42,6 +42,8 @@ hdd1/
 hdd1-*/
 hdd0game/
 data/
+# ...except the research run summaries (our own measurement tables; no game files, keys or lifted code)
+!docs/research/data/
 *.arc
 *.pam
 *.at3

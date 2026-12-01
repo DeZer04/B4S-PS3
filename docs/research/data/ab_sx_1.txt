@@ -1,0 +1,27 @@
+# ab_sx_1 (this PC, WSL, 2026-12-01): old 2026-11-26 build + research/spu-slots + research/spu-xfloat
+# (SPU_XFLOAT_APPROX_SWITCH on the MultiStream TUs spu_3cf4c9b0..., flashpic/*), st018
+TAG=ab_sx_1 seg=1 mode=6 cpus=all xf=0 flips=1520 window=25.37s fps=59.91 tasks/frame=39.5
+TAG=ab_sx_1 seg=2 mode=6 cpus=all xf=1 flips=1524 window=25.38s fps=60.05 tasks/frame=38.1
+TAG=ab_sx_1 seg=3 mode=6 cpus=all xf=1 flips=1525 window=25.40s fps=60.04 tasks/frame=39.3
+TAG=ab_sx_1 seg=4 mode=6 cpus=all xf=0 flips=1524 window=25.40s fps=60.00 tasks/frame=38.1
+TAG=ab_sx_1 seg=5 mode=0 cpus=0,2 xf=0 flips=1184 window=26.07s fps=45.42 tasks/frame=38.9
+TAG=ab_sx_1 seg=6 mode=6 cpus=0,2 xf=0 flips=1220 window=25.78s fps=47.32 tasks/frame=37.7
+TAG=ab_sx_1 seg=7 mode=6 cpus=0,2 xf=0 flips=1202 window=25.55s fps=47.05 tasks/frame=38.3
+TAG=ab_sx_1 seg=8 mode=0 cpus=0,2 xf=0 flips=1192 window=25.54s fps=46.67 tasks/frame=38.6
+TAG=ab_sx_1 seg=9 mode=6 cpus=0,2 xf=1 flips=1276 window=25.34s fps=50.36 tasks/frame=39.2
+TAG=ab_sx_1 seg=10 mode=6 cpus=0,2 xf=0 flips=1267 window=25.70s fps=49.30 tasks/frame=37.9
+
+segment                     fps   proc   sys   pool  p.inv  p.rqw   main  m.rqw     2nd    3rd    t/f
+seg01_m6_call_x0          59.91   52.7   3.9   19.9      0    0.0  10.55   0.00    11.7    6.5   39.5
+seg02_m6_call_x1          60.05   46.5   3.6   19.7      0    0.0  10.62   0.00     6.4    5.1   38.1
+seg03_m6_call_x1          60.04   47.4   4.0   20.7      0    0.0  10.63   0.00     6.5    5.1   39.3
+seg04_m6_call_x0          60.00   54.6   4.3   20.3      0    0.0  10.85   0.00    11.8    6.6   38.1
+seg05_m0_c0-2_x0          45.42   42.3   1.8   14.7     61  215.6   7.26   9.01    10.1    5.3   38.9
+seg06_m6_c0-2_x0          47.32   40.9   1.8   10.9     48   48.8   7.00   9.69    10.9    4.7   37.7
+seg07_m6_c0-2_x0          47.05   40.6   1.6   11.9     74   51.6   6.87   9.66    11.0    4.7   38.3
+seg08_m0_c0-2_x0          46.67   40.8   1.7   14.2     68  215.7   6.98   8.67    10.3    5.0   38.6
+seg09_m6_c0-2_x1          50.36   36.3   1.7   12.1     84   49.4   7.37   7.37     5.7    4.9   39.2
+seg10_m6_c0-2_x0          49.30   39.2   1.6   10.6     66   47.2   6.69   9.25    10.6    4.5   37.9
+(ms CPU per frame; p.inv = pool involuntary switches/frame; rqw = run-queue wait ms/frame; t/f = SPU tasks/frame)
+
+task pool: tasks=980000 slots=6 direct=78090 queued=427772 overflow=27 blocks=0 spinhits=39 threads=7 created=36

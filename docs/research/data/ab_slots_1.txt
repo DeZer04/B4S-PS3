@@ -1,0 +1,38 @@
+# ab_slots_1 (this PC, WSL, 2026-12-01): eng_abrun.sh, old 2026-11-26 build + research/spu-slots, st018
+TAG=ab_slots_1 seg=1 mode=0 cpus=all flips=1537 window=25.75s fps=59.69 tasks/frame=39.0
+TAG=ab_slots_1 seg=2 mode=6 cpus=all flips=1524 window=25.42s fps=59.95 tasks/frame=39.4
+TAG=ab_slots_1 seg=3 mode=6 cpus=all flips=1525 window=25.40s fps=60.04 tasks/frame=38.0
+TAG=ab_slots_1 seg=4 mode=0 cpus=all flips=1576 window=26.50s fps=59.47 tasks/frame=38.1
+TAG=ab_slots_1 seg=5 mode=0 cpus=0,2,4,6 flips=1533 window=25.59s fps=59.91 tasks/frame=39.1
+TAG=ab_slots_1 seg=6 mode=6 cpus=0,2,4,6 flips=1481 window=25.38s fps=58.35 tasks/frame=39.2
+TAG=ab_slots_1 seg=7 mode=6 cpus=0,2,4,6 flips=1522 window=25.37s fps=59.99 tasks/frame=39.4
+TAG=ab_slots_1 seg=8 mode=0 cpus=0,2,4,6 flips=1531 window=25.65s fps=59.69 tasks/frame=39.2
+
+segment                     fps   proc   sys   pool  p.inv  p.rqw   main  m.rqw     2nd    3rd    t/f
+seg01_m0_call             59.69   69.5   9.7   37.0   1203    9.8  11.70   0.03    11.3    6.5   39.0
+seg02_m6_call             59.95   53.7   4.0   20.5      0    0.0  10.77   0.00    10.6    6.6   39.4
+seg03_m6_call             60.04   54.0   4.0   20.6      0    0.0  10.80   0.00    10.7    6.6   38.0
+seg04_m0_call             59.47   66.4   8.4   33.4    684    9.1  11.27   0.04    10.7    6.1   38.1
+seg05_m0_c0-2-4-6         59.91   43.9   2.6   15.2    103   85.4   9.28   1.95     9.9    5.3   39.1
+seg06_m6_c0-2-4-6         58.35   43.9   2.3   14.9     62   25.3   9.41   1.71    10.0    5.5   39.2
+seg07_m6_c0-2-4-6         59.99   44.0   2.1   11.7     40   22.4   9.50   1.75    10.0    5.5   39.4
+seg08_m0_c0-2-4-6         59.69   43.7   2.3   15.1     92   84.8   9.21   1.93     9.8    5.3   39.2
+(ms CPU per frame; p.inv = pool involuntary switches/frame; rqw = run-queue wait ms/frame; t/f = SPU tasks/frame)
+
+# base_all_1 (eng_battle.sh, base build, 16 vCPU)
+TAG=base_all_1 stage=441 load=460 battle=465 flips=3599 window=60.67s fps=59.32
+base_all_1: fps 59.32  flips 3599  tasks/frame 39.2
+process: user 56.4 + sys 8.1 = 64.5 ms CPU/frame, minflt 164/frame
+category                              n    user     sys   total   minflt     vol   invol  rq-wait
+pool                                 40   28.61    4.78   33.39      1.6   155.3  890.22     9.93
+main                                  1    9.50    1.46   10.96      0.0    36.7    0.97     0.04
+host:1093                             1   10.79    0.08   10.87      0.0     4.2    0.17     0.04
+ppu24:nativeFiber_Thread              1    5.63    0.50    6.14      0.0    57.1    0.04     0.08
+ppu16:SubThread                       1    1.03    0.02    1.05      0.0     2.0    0.00     0.00
+other                                14    0.30    0.54    0.83      0.0    78.8    0.05     0.89
+ppu22:snddrv_ms_update_thread         1    0.14    0.16    0.31      0.0    15.9    0.00     0.17
+ppu20:NativeSystemPS3::DecodeThrea    1    0.13    0.06    0.18      0.0    15.3    0.00     0.19
+ppu23:PtrUpdateThread                 1    0.15    0.00    0.15      0.0     1.0    0.00     0.00
+
+# slot scheduler counters at the end of ab_slots_1
+task pool: tasks=856000 slots=6 direct=43367 queued=234036 overflow=4 blocks=0 spinhits=113 threads=7 created=16

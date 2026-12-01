@@ -1,0 +1,25 @@
+# ab_place_1 (this PC, WSL, 2026-12-01): sx variant (slots 6, approximate audio floats), st018
+# cpus a,b,c = all threads there; m/o = main PPU thread alone on m, every other thread on o
+TAG=ab_place_1 seg=1 mode=6 cpus=0,2,4 xf=1 flips=1503 window=25.35s fps=59.29 tasks/frame=38.6
+TAG=ab_place_1 seg=2 mode=6 cpus=0/2,4 xf=1 flips=1485 window=25.35s fps=58.58 tasks/frame=39.1
+TAG=ab_place_1 seg=3 mode=6 cpus=0/2,4 xf=1 flips=1485 window=25.37s fps=58.53 tasks/frame=39.1
+TAG=ab_place_1 seg=4 mode=6 cpus=0,2,4 xf=1 flips=1535 window=25.66s fps=59.82 tasks/frame=39.1
+TAG=ab_place_1 seg=5 mode=6 cpus=0,2 xf=1 flips=1221 window=25.47s fps=47.94 tasks/frame=39.3
+TAG=ab_place_1 seg=6 mode=6 cpus=0/2 xf=1 flips=893 window=25.80s fps=34.61 tasks/frame=38.1
+TAG=ab_place_1 seg=7 mode=6 cpus=0/2 xf=1 flips=864 window=25.69s fps=33.63 tasks/frame=39.4
+TAG=ab_place_1 seg=8 mode=6 cpus=0,2 xf=1 flips=1198 window=25.32s fps=47.31 tasks/frame=40.1
+TAG=ab_place_1 seg=9 mode=6 cpus=0,2 xf=0 flips=1151 window=25.53s fps=45.08 tasks/frame=38.2
+TAG=ab_place_1 seg=10 mode=6 cpus=0,2 xf=1 flips=1250 window=25.33s fps=49.35 tasks/frame=38.4
+
+segment                     fps   proc   sys   pool  p.inv  p.rqw   main  m.rqw     2nd    3rd    t/f
+seg01_m6_c0-2-4_x1        59.29   37.2   1.7   14.2     58   34.0   9.08   2.66     5.2    4.8   38.6
+seg02_m6_c0_2-4_x1        58.58   36.7   2.0   12.2     84   49.8   8.53   0.00     5.2    4.9   39.1
+seg03_m6_c0_2-4_x1        58.53   36.6   2.2   14.0     95   54.5   8.51   0.00     5.2    4.9   39.1
+seg04_m6_c0-2-4_x1        59.82   37.0   2.1   14.1     53   33.9   9.02   2.68     5.1    4.7   39.1
+seg05_m6_c0-2_x1          47.94   36.0   1.8   13.8     72   53.8   7.31   6.93     5.9    4.9   39.3
+seg06_m6_c0_2_x1          34.61   37.4   2.3   12.8     78   98.9   8.23   0.01     5.9    4.6   38.1
+seg07_m6_c0_2_x1          33.63   37.8   2.4   12.6     71   97.3   8.41   0.00     6.2    4.7   39.4
+seg08_m6_c0-2_x1          47.31   36.7   1.8   14.1     93   54.2   7.41   7.23     6.0    5.0   40.1
+seg09_m6_c0-2_x0          45.08   42.0   1.7   13.4     89   56.3   7.12   9.94    11.3    5.0   38.2
+seg10_m6_c0-2_x1          49.35   36.2   1.8   14.0     77   54.7   7.35   7.36     5.8    5.0   38.4
+(ms CPU per frame; p.inv = pool involuntary switches/frame; rqw = run-queue wait ms/frame; t/f = SPU tasks/frame)

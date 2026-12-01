@@ -1,0 +1,70 @@
+# ab_v2_1 (this PC, WSL, 2026-12-01): old 2026-11-26 build (PRE-MERGE) + research/spu-slots v2 + spu-xfloat v2
+# (hardened approximate floats on the MultiStream TUs) + research/audio-stats; st018; segments from B+60
+TAG=ab_v2_1 seg=1 mode=0 cpus=all xf=0 flips=1535 window=25.75s fps=59.61 tasks/frame=39.1
+TAG=ab_v2_1 seg=2 mode=0 cpus=all xf=0 flips=1539 window=25.74s fps=59.79 tasks/frame=39.0
+TAG=ab_v2_1 seg=3 mode=6 cpus=all xf=0 flips=1494 window=25.44s fps=58.73 tasks/frame=38.8
+TAG=ab_v2_1 seg=4 mode=0 cpus=all xf=0 flips=1541 window=25.73s fps=59.89 tasks/frame=38.9
+TAG=ab_v2_1 seg=5 mode=0 cpus=all xf=0 flips=1550 window=25.91s fps=59.82 tasks/frame=40.0
+TAG=ab_v2_1 seg=6 mode=6 cpus=all xf=0 flips=1528 window=25.48s fps=59.97 tasks/frame=39.3
+TAG=ab_v2_1 seg=7 mode=6 cpus=all xf=1 flips=1524 window=25.40s fps=60.00 tasks/frame=39.4
+TAG=ab_v2_1 seg=8 mode=6 cpus=all xf=0 flips=1524 window=25.41s fps=59.98 tasks/frame=39.4
+TAG=ab_v2_1 seg=9 mode=6 cpus=all xf=0 flips=1535 window=25.57s fps=60.03 tasks/frame=39.1
+TAG=ab_v2_1 seg=10 mode=6 cpus=all xf=1 flips=1526 window=25.41s fps=60.06 tasks/frame=38.0
+TAG=ab_v2_1 seg=11 mode=0 cpus=0,2 xf=0 flips=1154 window=25.93s fps=44.50 tasks/frame=39.9
+TAG=ab_v2_1 seg=12 mode=6 cpus=0,2 xf=0 flips=1147 window=25.39s fps=45.18 tasks/frame=38.4
+TAG=ab_v2_1 seg=13 mode=6 cpus=0,2 xf=0 flips=1160 window=25.40s fps=45.67 tasks/frame=37.9
+TAG=ab_v2_1 seg=14 mode=0 cpus=0,2 xf=0 flips=1163 window=25.63s fps=45.38 tasks/frame=39.6
+TAG=ab_v2_1 seg=15 mode=6 cpus=0,2 xf=0 flips=1161 window=25.48s fps=45.57 tasks/frame=37.9
+TAG=ab_v2_1 seg=16 mode=0 cpus=0,2 xf=0 flips=1211 window=25.69s fps=47.14 tasks/frame=39.6
+TAG=ab_v2_1 seg=17 mode=0 cpus=0,2 xf=0 flips=1180 window=25.59s fps=46.11 tasks/frame=39.0
+TAG=ab_v2_1 seg=18 mode=6 cpus=0,2 xf=0 flips=1172 window=25.41s fps=46.12 tasks/frame=39.2
+TAG=ab_v2_1 seg=19 mode=0 cpus=0,2 xf=0 flips=1228 window=25.71s fps=47.76 tasks/frame=39.1
+TAG=ab_v2_1 seg=20 mode=0 cpus=0,2 xf=0 flips=1224 window=25.59s fps=47.83 tasks/frame=37.6
+
+segment                     fps   proc   sys   pool  p.inv  p.rqw   main  m.rqw     2nd    3rd    t/f
+seg01_m0_call_x0          59.61   66.7   8.4   34.2    828    9.7  11.24   0.03    12.2    6.2   39.1
+seg02_m0_call_x0          59.79   66.0   7.7   41.5    795   13.0  11.31   0.03    14.2    7.7   39.0
+seg03_m6_call_x0          58.73   53.4   4.0   19.6      0    0.0  10.44   0.00    11.8    6.5   38.8
+seg04_m0_call_x0          59.89   64.9   7.4   32.6    671   10.1  11.08   0.04    12.0    6.2   38.9
+seg05_m0_call_x0          59.82   66.4   8.3   33.6   1007    9.9  11.28   0.04    12.0    6.2   40.0
+seg06_m6_call_x0          59.97   54.2   3.8   20.4      0    0.0  10.65   0.00    11.8    6.6   39.3
+seg07_m6_call_x1          60.00   48.9   4.1   20.2      0    0.0  10.68   0.00     6.7    6.6   39.4
+seg08_m6_call_x0          59.98   53.8   4.0   20.0      0    0.0  10.54   0.00    11.8    6.5   39.4
+seg09_m6_call_x0          60.03   53.8   3.8   20.1      0    0.0  10.55   0.00    11.7    6.5   39.1
+seg10_m6_call_x1          60.06   49.8   4.4   20.7      0    0.0  10.81   0.00     6.9    6.7   38.0
+seg11_m0_c0-2_x0          44.50   43.9   1.9   15.2     98  224.7   7.52   9.26    10.5    5.4   39.9
+seg12_m6_c0-2_x0          45.18   43.6   1.7   11.0     40   49.3   7.56  10.32    11.4    5.2   38.4
+seg13_m6_c0-2_x0          45.67   43.0   1.8   11.1     42   49.6   7.42  10.08    11.5    5.1   37.9
+seg14_m0_c0-2_x0          45.38   42.6   1.8   14.6    141  221.4   7.30   9.20    10.8    5.3   39.6
+seg15_m6_c0-2_x0          45.57   42.8   1.6   12.1     60   53.7   7.34   9.97    11.4    5.1   37.9
+seg16_m0_c0-2_x0          47.14   41.5   1.6   14.5     93  222.5   7.18   8.87    10.1    5.2   39.6
+seg17_m0_c0-2_x0          46.11   41.6   1.7   14.4    129  220.6   7.13   8.91    10.4    5.2   39.0
+seg18_m6_c0-2_x0          46.12   42.3   1.5   10.1     58   46.0   7.30   9.69    11.2    5.0   39.2
+seg19_m0_c0-2_x0          47.76   40.9   1.5   14.1     73  220.2   6.96   8.56    10.2    5.1   39.1
+seg20_m0_c0-2_x0          47.83   40.9   1.6   14.3     74  220.7   7.20   8.87    10.3    5.2   37.6
+(ms CPU per frame; p.inv = pool involuntary switches/frame; rqw = run-queue wait ms/frame; t/f = SPU tasks/frame)
+segment                  aud.b/s aud.nz/s nonfin   clip     rms   peak   0run   ovf/f   blk/f   qwait
+seg01_m0_call_x0           187.4   187.4      0      0  0.0120  0.164      0   0.000   0.000       0
+seg02_m0_call_x0           187.4   187.4      0      0  0.0148  0.174      0   0.000   0.000       0
+seg03_m6_call_x0           183.8   183.8      0      0  0.0128  0.163      0   0.001   0.000    1572
+seg04_m0_call_x0           187.4   187.4      0      0  0.0151  0.176      0   0.000   0.000       0
+seg05_m0_call_x0           187.4   186.7      0      0  0.0125  0.163      6   0.000   0.000       0
+seg06_m6_call_x0           187.4   187.4      0      0  0.0151  0.174      0   0.000   0.000    1619
+seg07_m6_call_x1           187.4   187.4      0      0  0.0126  0.163      0   0.000   0.000    1585
+seg08_m6_call_x0           187.4   187.4      0      0  0.0152  0.174      0   0.000   0.000    1592
+seg09_m6_call_x0           187.4   187.4      0      0  0.0125  0.175      0   0.000   0.000    1579
+seg10_m6_call_x1           187.4   187.4      0      0  0.0150  0.174      0   0.000   0.000    1600
+seg11_m0_c0-2_x0           187.4   126.9      0      0  0.0095  0.163      8   0.000   0.000       0
+seg12_m6_c0-2_x0           187.4   139.6      0      0  0.0134  0.162      8   0.006   0.000    5328
+seg13_m6_c0-2_x0           187.4   144.2      0      0  0.0136  0.174      8   0.006   0.000    5235
+seg14_m0_c0-2_x0           187.4   134.4      0      0  0.0097  0.161      8   0.000   0.000       0
+seg15_m6_c0-2_x0           187.4   143.0      0      0  0.0128  0.165      8   0.003   0.000    5219
+seg16_m0_c0-2_x0           187.4   133.7      0      0  0.0124  0.157      8   0.000   0.000       0
+seg17_m0_c0-2_x0           187.4   135.4      0      0  0.0111  0.158      8   0.000   0.000       0
+seg18_m6_c0-2_x0           187.4   143.7      0      0  0.0129  0.174      8   0.005   0.000    5152
+seg19_m0_c0-2_x0           187.4   135.8      0      0  0.0113  0.163      8   0.000   0.000       0
+seg20_m0_c0-2_x0           187.4   135.3      0      0  0.0120  0.157      8   0.000   0.000       0
+(audio: port blocks/s consumed and with data, real time = 187.5 per port; ovf/f, blk/f = slot valve and blocking-wait releases per frame; qwait = mean queue wait in us)
+
+# starved (2 vCPU) fit fps = a + b*segment + c*slots: slots effect -0.30 fps (se 0.37, t -0.79), drift +0.31 fps/segment, n=10
+task pool: tasks=1592000 slots: tasks=632497 direct=97618 queued=534879 overflow=29 blocks=0 spinhits=58 threads=7 created=52 slots=6 qwait_us_total=1504741974 qwait_us_max=12851 task_us_avg=4113 stall_us=16453

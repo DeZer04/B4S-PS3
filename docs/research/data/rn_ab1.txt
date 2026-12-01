@@ -1,0 +1,46 @@
+# rn_ab1 (<build-host>, locked flock -x, 2026-12-01 ~09:10-09:27): PRE-MERGE shared base build + slots v1 +
+# xfloat v1 (unhardened) on the MultiStream TUs; st021 with patch+DLC; segments from B+20; 16 vCPU i7-10870H
+TAG=rn_ab1 seg=1 mode=0 cpus=all xf=0 flips=1309 window=26.25s fps=49.87 tasks/frame=39.7
+TAG=rn_ab1 seg=2 mode=0 cpus=all xf=0 flips=1287 window=26.34s fps=48.86 tasks/frame=38.9
+TAG=rn_ab1 seg=3 mode=6 cpus=all xf=0 flips=1362 window=25.75s fps=52.89 tasks/frame=38.2
+TAG=rn_ab1 seg=4 mode=0 cpus=all xf=0 flips=1290 window=26.32s fps=49.01 tasks/frame=38.8
+TAG=rn_ab1 seg=5 mode=6 cpus=all xf=0 flips=1398 window=25.81s fps=54.17 tasks/frame=38.6
+TAG=rn_ab1 seg=6 mode=0 cpus=all xf=0 flips=1273 window=26.48s fps=48.07 tasks/frame=39.3
+TAG=rn_ab1 seg=7 mode=6 cpus=all xf=0 flips=1319 window=25.77s fps=51.18 tasks/frame=39.4
+TAG=rn_ab1 seg=8 mode=0 cpus=all xf=0 flips=1299 window=26.42s fps=49.17 tasks/frame=40.0
+TAG=rn_ab1 seg=9 mode=6 cpus=all xf=1 flips=1339 window=25.86s fps=51.78 tasks/frame=38.8
+TAG=rn_ab1 seg=10 mode=6 cpus=all xf=0 flips=1338 window=25.80s fps=51.86 tasks/frame=38.9
+TAG=rn_ab1 seg=11 mode=6 cpus=all xf=1 flips=1328 window=25.75s fps=51.57 tasks/frame=39.2
+TAG=rn_ab1 seg=12 mode=6 cpus=all xf=0 flips=1345 window=25.85s fps=52.03 tasks/frame=40.1
+TAG=rn_ab1 seg=13 mode=6 cpus=all xf=1 flips=1363 window=25.90s fps=52.63 tasks/frame=39.6
+TAG=rn_ab1 seg=14 mode=6 cpus=all xf=0 flips=1376 window=25.77s fps=53.40 tasks/frame=39.2
+TAG=rn_ab1 seg=15 mode=0 cpus=0,2 xf=0 flips=906 window=25.78s fps=35.14 tasks/frame=39.7
+TAG=rn_ab1 seg=16 mode=6 cpus=0,2 xf=0 flips=1026 window=25.52s fps=40.20 tasks/frame=39.0
+TAG=rn_ab1 seg=17 mode=0 cpus=0,2 xf=0 flips=602 window=25.89s fps=23.25 tasks/frame=39.9
+TAG=rn_ab1 seg=18 mode=6 cpus=0,2 xf=0 flips=0 window=25.40s fps=0.00 tasks/frame=
+TAG=rn_ab1 seg=19 mode=0 cpus=0,2 xf=0 flips=0 window=25.39s fps=0.00 tasks/frame=
+TAG=rn_ab1 seg=20 mode=6 cpus=0,2 xf=0 flips=0 window=25.39s fps=0.00 tasks/frame=
+
+segment                     fps   proc   sys   pool  p.inv  p.rqw   main  m.rqw     2nd    3rd    t/f
+seg01_m0_call_x0          49.87   93.6  10.6   49.1     65   10.7  16.11   0.07    15.3    9.2   39.7
+seg02_m0_call_x0          48.86   95.6  11.0   50.9     58   11.3  16.44   0.06    15.5    9.5   38.9
+seg03_m6_call_x0          52.89   74.5   6.6   29.3      0    0.0  14.74   0.01    14.7    8.5   38.2
+seg04_m0_call_x0          49.01   94.8  10.4   50.4     39   11.8  16.37   0.08    15.3    9.4   38.8
+seg05_m6_call_x0          54.17   74.0   6.6   29.2      0    0.0  14.71   0.01    14.3    8.4   38.6
+seg06_m0_call_x0          48.07   97.0  11.0   51.5     37   11.9  16.71   0.07    15.6    9.7   39.3
+seg07_m6_call_x0          51.18   77.5   7.0   30.7      0    0.0  15.28   0.01    15.2    9.0   39.4
+seg08_m0_call_x0          49.17   94.4  11.2   49.6     49   10.9  16.21   0.07    15.4    9.3   40.0
+seg09_m6_call_x1          51.78   73.8   7.4   30.0      0    0.0  15.06   0.02    12.1    8.7   38.8
+seg10_m6_call_x0          51.86   76.4   7.2   30.3      0    0.0  15.05   0.02    14.9    8.8   38.9
+seg11_m6_call_x1          51.57   74.2   7.3   30.7      0    0.0  15.10   0.02    12.2    8.8   39.2
+seg12_m6_call_x0          52.03   75.9   6.8   29.8      0    0.0  15.02   0.02    14.7    8.7   40.1
+seg13_m6_call_x1          52.63   74.0   7.3   30.1      0    0.0  15.11   0.02    11.8    8.7   39.6
+seg14_m6_call_x0          53.40   75.7   6.9   30.1      0    0.0  15.00   0.01    14.5    8.7   39.2
+seg15_m0_c0-2_x0          35.14   51.0   8.8   22.7   7250  282.2   7.44  15.09    11.7    5.0   39.7
+seg16_m6_c0-2_x0          40.20   44.6   4.0   14.8   1355   55.6   7.53  11.86    10.6    5.1   39.0
+seg17_m0_c0-2_x0          23.25   65.4   9.7    0.8      0   15.8   8.50  16.10    23.4    5.1   39.9
+(ms CPU per frame; p.inv = pool involuntary switches/frame; rqw = run-queue wait ms/frame; t/f = SPU tasks/frame)
+
+# fits with a linear time term: 16 vCPU slots vs pool (segs 1-8): +3.89 fps (se 0.74, t 5.2), drift -0.17/seg;
+# 16 vCPU approx vs exact audio floats (segs 9-14): -0.14 fps (se 0.39, t -0.4); audio thread 14.5-14.9 -> 11.8-12.2 ms/frame (-19 %).
+# 2 vCPU: seg 15 pool 35.1 fps, seg 16 slots 40.2, seg 17 pool 23.3, then 0 flips in segs 18-20 (the game stopped flipping; cause not analysed).
