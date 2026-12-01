@@ -19,6 +19,7 @@
  */
 
 #include "edat.h"
+#include "../../keys/ps3_keys.h"   /* the platform keys: engine/keys/ps3_keys.local.h, untracked */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -305,21 +306,17 @@ static void hmac_sha1(const uint8_t* key, size_t keylen,
 
 /* The per-block ERK/hash keys an EDAT wraps its own block keys under. Not
  * title-specific and not a license: they are the same two constants for every
- * EDAT on the platform, and useless without the file's own key material. */
-static const uint8_t EDAT_KEY_0[16] = {
-    0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00 };
-static const uint8_t EDAT_KEY_1[16] = {
-    0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00 };
+ * EDAT on the platform, and useless without the file's own key material.
+ * The values are not in the repository: they come from engine/keys (ps3_keys.h). */
+static const uint8_t EDAT_KEY_0[16] = PS3_KEY_EDAT_KEY_0;
+static const uint8_t EDAT_KEY_1[16] = PS3_KEY_EDAT_KEY_1;
 
-static const struct { const char* name; uint8_t key[16]; } KLIC_CANDIDATES[] = {
-    { "NP_PSX_KEY",   { 0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
-                        0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00 } },  /* PSOne Classics */
-    { "NP_KLIC_FREE", { 0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
-                        0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00 } },  /* free content   */
-    { "NP_PSP_KEY_1", { 0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
-                        0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00 } },  /* PSP Minis      */
-    { "NP_PSP_KEY_2", { 0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
-                        0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00 } },  /* PSP Remasters  */
+/* Built-in klicensees, each one only when engine/keys sets it. */
+static const struct { const char* name; int have; uint8_t key[16]; } KLIC_CANDIDATES[] = {
+    { "NP_PSX_KEY",   PS3_KEY_HAVE_NP_PSX_KEY,   PS3_KEY_NP_PSX_KEY   },  /* PSOne Classics */
+    { "NP_KLIC_FREE", PS3_KEY_HAVE_NP_KLIC_FREE, PS3_KEY_NP_KLIC_FREE },  /* free content   */
+    { "NP_PSP_KEY_1", PS3_KEY_HAVE_NP_PSP_KEY_1, PS3_KEY_NP_PSP_KEY_1 },  /* PSP Minis      */
+    { "NP_PSP_KEY_2", PS3_KEY_HAVE_NP_PSP_KEY_2, PS3_KEY_NP_PSP_KEY_2 },  /* PSP Remasters  */
 };
 
 /* Klicensees the guest passed to sceNpDrmIsAvailable[2] (edat_add_klicensee).
@@ -347,10 +344,8 @@ void edat_add_klicensee(const uint8_t klic[16])
     fprintf(stderr, "[edat] guest klicensee #%d registered\n", s_guest_klic_n);
 }
 
-static const uint8_t NP_OMAC_KEY_2[16] = {
-    0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00 };
-static const uint8_t SDAT_KEY[16] = {
-    0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00 };
+static const uint8_t NP_OMAC_KEY_2[16] = PS3_KEY_NP_OMAC_KEY_2;
+static const uint8_t SDAT_KEY[16]      = PS3_KEY_SDAT_KEY;
 
 #define SDAT_FLAG              0x01000000u
 #define EDAT_COMPRESSED_FLAG   0x00000001u
@@ -465,6 +460,16 @@ int edat_decrypt_file(const char* in_path, const char* out_path)
             return -100;
         }
     }
+    /* Without the platform keys (engine/keys/ps3_keys.local.h) nothing can be
+     * decrypted: say so once and let the caller open the file as it is. */
+    if (!PS3_KEYS_HAVE_EDAT) {
+        static int said = 0;
+        if (!said) {
+            said = 1;
+            fprintf(stderr, "[edat] EDAT/SDAT decryption disabled -- %s\n", PS3_KEYS_HELP);
+        }
+        return -101;
+    }
 
     FILE* in = fopen(in_path, "rb");
     if (!in) return -1;
@@ -525,6 +530,7 @@ int edat_decrypt_file(const char* in_path, const char* out_path)
         int found = -1;
         const uint8_t* found_key = NULL;
         for (int c = 0; c < s_guest_klic_n + n_builtin && found < 0; c++) {
+            if (c >= s_guest_klic_n && !KLIC_CANDIDATES[c - s_guest_klic_n].have) continue;
             const uint8_t* k = (c < s_guest_klic_n) ? s_guest_klic[c]
                                                     : KLIC_CANDIDATES[c - s_guest_klic_n].key;
             uint8_t ck[16], mac[16];

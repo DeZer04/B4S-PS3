@@ -1,0 +1,13 @@
+{
+  "_format": "Copy to ps3_keys.local.json in this directory (git ignores *.local.*). Each value: the key's 16 bytes as 32 hex digits; leave \"\" for unset. Names and what each key is for: ps3_keys.template.h.",
+  "SDAT_KEY": "",
+  "EDAT_KEY_0": "",
+  "EDAT_KEY_1": "",
+  "NP_OMAC_KEY_2": "",
+  "NP_KLIC_FREE": "",
+  "NP_PSX_KEY": "",
+  "NP_PSP_KEY_1": "",
+  "NP_PSP_KEY_2": "",
+  "PS3_GPKG_KEY": "",
+  "PSP_PKG_KEY": ""
+}
