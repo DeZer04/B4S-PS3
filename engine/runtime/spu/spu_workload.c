@@ -21,6 +21,7 @@
 #include <errno.h>
 #include "../platform/win32_compat.h"   /* LONG, InterlockedExchange, Sleep */
 #include "spu_task_pool.h"              /* PS3RECOMP_SPU_TASK_POOL */
+#include "spu_task_slots.h"             /* PS3RECOMP_SPU_TASK_SLOTS (B4S research) */
 #endif
 #include "ps3emu/thread_name.h"
 
@@ -502,6 +503,9 @@ typedef struct {
     uint32_t            taskid;
 #ifndef _WIN32
     spu_task_pool_item  pool_item;    /* PS3RECOMP_SPU_TASK_POOL hand-off */
+#ifndef _WIN32
+    spu_slot_item       slot_item;    /* PS3RECOMP_SPU_TASK_SLOTS hand-off */
+#endif
 #endif
 } spu_async_job;
 
@@ -1298,6 +1302,163 @@ static int spu_task_pool_enabled(void)
 }
 static void spu_async_pool_run(void* p) { spu_async_run((spu_async_job*)p); }
 #endif
+/* B4S research (research/spu-xfloat): the switch read by SPU code built with SPU_XFLOAT_APPROX_SWITCH
+ * (spu_helpers.h). PS3RECOMP_SPU_XFLOAT_APPROX=1 sets it for the whole run; PS3RECOMP_SPU_XFLOAT_CTL=<file>
+ * makes a thread re-read it from the file every 250 ms, for an in-run A/B, and write the shadow counters
+ * (SPU code built with SPU_XFLOAT_SHADOW) and the sites that produced extended-range results to <file>.stats. */
+int g_spu_xfloat_approx;
+unsigned long long g_spu_xfloat_shadow[4][10];
+#define SPU_XF_SITES 32
+static void* s_xf_site[SPU_XF_SITES];
+static unsigned long long s_xf_site_n[SPU_XF_SITES];
+void spu__ap_note_site(void* ret, unsigned long long n)
+{
+    for (int i = 0; i < SPU_XF_SITES; i++) {
+        void* cur = __atomic_load_n(&s_xf_site[i], __ATOMIC_ACQUIRE);
+        if (cur == ret) { __atomic_fetch_add(&s_xf_site_n[i], n, __ATOMIC_RELAXED); return; }
+        if (!cur) {
+            void* expect = NULL;
+            if (__atomic_compare_exchange_n(&s_xf_site[i], &expect, ret, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) || expect == ret) {
+                __atomic_fetch_add(&s_xf_site_n[i], n, __ATOMIC_RELAXED);
+                return;
+            }
+        }
+    }
+}
+#ifndef _WIN32
+#include <dlfcn.h>
+static void* spu_xfloat_ctl_thread(void* p)
+{
+    const char* path = (const char*)p;
+    char stats_path[1024], tmp_path[1040];
+    snprintf(stats_path, sizeof stats_path, "%s.stats", path);
+    snprintf(tmp_path, sizeof tmp_path, "%s.stats.tmp", path);
+    static const char* kind[4] = { "fa", "fs", "fm", "fma" };
+    int last = -1;
+    for (;;) {
+        FILE* f = fopen(path, "r");
+        int v;
+        if (f) { if (fscanf(f, "%d", &v) == 1) { __atomic_store_n(&g_spu_xfloat_approx, v != 0, __ATOMIC_RELAXED);
+                     if (v != last) { fprintf(stderr, "[spu_workload] SPU xfloat %s\n", v ? "APPROXIMATE" : "exact"); last = v; } }
+                 fclose(f); }
+        FILE* o = fopen(tmp_path, "w");
+        if (o) {
+            for (int k = 0; k < 4; k++) {
+                unsigned long long c[10];
+                for (int j = 0; j < 10; j++) c[j] = __atomic_load_n(&g_spu_xfloat_shadow[k][j], __ATOMIC_RELAXED);
+                fprintf(o, "%s lanes=%llu differ=%llu ulp_sum=%llu ulp_max=%llu exact_ext=%llu in_ext=%llu "
+                           "approx_nonfinite_raw=%llu inf_times_zero=%llu signed_zero=%llu opposite_sign=%llu\n", kind[k],
+                        c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9]);
+            }
+            for (int i = 0; i < SPU_XF_SITES; i++) {
+                void* a = __atomic_load_n(&s_xf_site[i], __ATOMIC_ACQUIRE);
+                if (!a) break;
+                Dl_info di;
+                const int ok = dladdr(a, &di);
+                fprintf(o, "site %s+0x%lx count=%llu addr=%p\n", ok && di.dli_sname ? di.dli_sname : "?",
+                        ok && di.dli_saddr ? (unsigned long)((char*)a - (char*)di.dli_saddr) : 0ul,
+                        __atomic_load_n(&s_xf_site_n[i], __ATOMIC_RELAXED), a);
+            }
+            fclose(o);
+            rename(tmp_path, stats_path);
+        }
+        const struct timespec ts = { 0, 250000000L };
+        nanosleep(&ts, NULL);
+    }
+    return NULL;
+}
+__attribute__((constructor)) static void spu_xfloat_init(void)
+{
+    const char* e = getenv("PS3RECOMP_SPU_XFLOAT_APPROX");
+    g_spu_xfloat_approx = e && e[0] == '1';
+    const char* ctl = getenv("PS3RECOMP_SPU_XFLOAT_CTL");
+    if (ctl && *ctl) { pthread_t th; if (pthread_create(&th, NULL, spu_xfloat_ctl_thread, (void*)ctl) == 0) pthread_detach(th); }
+}
+#endif
+#if !defined(_WIN32)
+
+/* B4S research: PS3RECOMP_SPU_TASK_SLOTS=N (N > 0): at most N async SPU tasks run at once, on a few reused
+ * workers (spu_task_slots.h). PS3RECOMP_SPU_TASK_SPIN_US (default 50), PS3RECOMP_SPU_TASK_STALL_MS
+ * (default 4) and PS3RECOMP_SPU_TASK_STALL_MULT (default 4: the valve waits max(stall_ms, mult x mean
+ * task time)), PS3RECOMP_SPU_TASK_CPUS (e.g. 4-7). Overrides PS3RECOMP_SPU_TASK_POOL.
+ * PS3RECOMP_SPU_TASK_SLOTS_CTL=<file>: a side thread re-reads N from the file every 250 ms (0 = the task
+ * pool), so one run can switch for an in-run A/B, and writes the scheduler's counters to <file>.stats. */
+static spu_task_slots s_spu_slots = { .mu = PTHREAD_MUTEX_INITIALIZER };
+__thread spu_slot_worker* spu_slots_self;
+__thread spu_task_slots*  spu_slots_self_pool;
+static __thread int s_slot_block_depth;
+static int s_slots_want = -1;          /* N wanted (env, then the CTL thread); read lock-free */
+static void* spu_task_slots_ctl_thread(void* p)
+{
+    const char* path = (const char*)p;
+    char stats_path[1024], tmp_path[1040], line[512];
+    snprintf(stats_path, sizeof stats_path, "%s.stats", path);
+    snprintf(tmp_path, sizeof tmp_path, "%s.stats.tmp", path);
+    for (;;) {
+        FILE* f = fopen(path, "r");
+        int m;
+        if (f) { if (fscanf(f, "%d", &m) == 1) __atomic_store_n(&s_slots_want, m < 0 ? 0 : m, __ATOMIC_RELEASE); fclose(f); }
+        if (s_spu_slots.inited) {
+            spu_task_slots_stats(&s_spu_slots, line, sizeof line, 1);
+            FILE* o = fopen(tmp_path, "w");
+            if (o) { fputs(line, o); fclose(o); rename(tmp_path, stats_path); }
+        }
+        const struct timespec ts = { 0, 250000000L };
+        nanosleep(&ts, NULL);
+    }
+    return NULL;
+}
+static int spu_task_slots_enabled(void)
+{
+    static int configured;
+    static int on;                     /* last mode announced */
+    if (!__atomic_load_n(&configured, __ATOMIC_ACQUIRE)) {
+        pthread_mutex_lock(&s_spu_slots.mu);
+        if (!configured) {
+            const char* e  = ps3_env_once("PS3RECOMP_SPU_TASK_SLOTS");
+            const char* sp = ps3_env_once("PS3RECOMP_SPU_TASK_SPIN_US");
+            const char* st = ps3_env_once("PS3RECOMP_SPU_TASK_STALL_MS");
+            const char* sm = ps3_env_once("PS3RECOMP_SPU_TASK_STALL_MULT");
+            const char* ctl = ps3_env_once("PS3RECOMP_SPU_TASK_SLOTS_CTL");
+            const int n = e ? atoi(e) : 0;
+            s_spu_slots.slots = n > 0 ? (unsigned)n : 1u;
+            s_spu_slots.spin_us = sp ? (unsigned)atoi(sp) : 50u;
+            s_spu_slots.stall_ms = st ? (unsigned)atoi(st) : 4u;
+            s_spu_slots.stall_mult = sm ? (unsigned)atoi(sm) : 4u;
+            s_spu_slots.idle_ms = 2000u;
+            s_spu_slots.stack_size = (size_t)256u << 20;
+            spu_slots_parse_cpus(&s_spu_slots, ps3_env_once("PS3RECOMP_SPU_TASK_CPUS"));
+            __atomic_store_n(&s_slots_want, n > 0 ? n : 0, __ATOMIC_RELEASE);
+            if (ctl && *ctl) { pthread_t th; if (pthread_create(&th, NULL, spu_task_slots_ctl_thread, (void*)ctl) == 0) pthread_detach(th); }
+            __atomic_store_n(&configured, 1, __ATOMIC_RELEASE);
+        }
+        pthread_mutex_unlock(&s_spu_slots.mu);
+        spu_task_slots_init(&s_spu_slots, s_spu_slots.slots);
+    }
+    const int want = __atomic_load_n(&s_slots_want, __ATOMIC_ACQUIRE);
+    if (want > 0 && (unsigned)want != __atomic_load_n(&s_spu_slots.slots, __ATOMIC_RELAXED)) {
+        pthread_mutex_lock(&s_spu_slots.mu);
+        s_spu_slots.slots = (unsigned)want;
+        pthread_mutex_unlock(&s_spu_slots.mu);
+    }
+    if ((want > 0) != on || want < 0) {
+        on = want > 0;
+        fprintf(stderr, "[spu_workload] SPU task slots: %d (spin %u us, stall %u ms / x%u mean task, cpus %s)%s\n",
+                want > 0 ? want : 0, s_spu_slots.spin_us, s_spu_slots.stall_ms, s_spu_slots.stall_mult,
+                s_spu_slots.have_cpus ? "pinned" : "any", want > 0 ? "" : " -> off: the task pool runs new tasks");
+    }
+    return want > 0;
+}
+/* A task about to block in the OS gives its run slot to a queued task (nesting-safe). */
+void spu_task_slots_block_begin(void)
+{
+    if (spu_slots_self_pool && s_slot_block_depth++ == 0) spu_task_slots_block_begin_on(spu_slots_self_pool);
+}
+void spu_task_slots_block_end(void)
+{
+    if (spu_slots_self_pool && --s_slot_block_depth == 0) spu_task_slots_block_end_on(spu_slots_self_pool);
+}
+#endif
 
 /* B4S: SPURS job binaries registered by guest address (tools/lift_spurs_jobs.py). A job's fingerprint covers
  * sizeBinary bytes, which only its descriptor knows, but a binary linked into the EBOOT never moves; the first
@@ -1840,6 +2001,9 @@ int spu_taskset_wait_signal(uint32_t taskset_ea, uint32_t taskId)
     /* Release the global SPU-serial lock while parked so another SPU task can
      * run (and possibly signal us); re-acquired before returning to resume. */
     spu_serial_release();
+#ifndef _WIN32
+    spu_task_slots_block_begin();   /* B4S research: the park frees this task's run slot */
+#endif
     spu_coh_watch watch;
     spu_lockline_lock();
     spu_coh_watch_add(&watch, taskset_ea + CSTS_SIGNALLED, spu_taskset_wake_written, NULL);
@@ -1878,6 +2042,9 @@ int spu_taskset_wait_signal(uint32_t taskset_ea, uint32_t taskId)
     if (drained) { static int _d = 0; if (PS3_LOG_FIRST(_d, 24))
         fprintf(stderr, "[spu_workload] task %u (taskset 0x%08X) WS_DRAIN resume "
                 "after %us (no signal)\n", taskId, taskset_ea, secs); fflush(stderr); }
+#ifndef _WIN32
+    spu_task_slots_block_end();
+#endif
     spu_serial_acquire();       /* resume: re-take the serial lock */
     { extern unsigned long long ps3_ms_now(void);
       s_wait_exit_ms = ps3_ms_now(); }   /* stamp for the next entry's ran= */
@@ -1995,6 +2162,19 @@ int spu_workload_dispatch_async(const uint8_t* image, uint32_t image_size,
      * mmap'd and committed on touch, so this reserves address space rather
      * than memory. The default is 512 KB on Darwin, half the 1 MB that blew
      * the guard page above. */
+    if (spu_task_slots_enabled()) {
+        if (!spu_task_slots_submit(&s_spu_slots, &j->slot_item, spu_async_pool_run, j)) {
+            free(j);
+            return 0;
+        }
+        const unsigned long long n = __atomic_add_fetch(&s_spu_task_pool_tasks, 1, __ATOMIC_RELAXED);
+        if (n == 1 || n % 2000 == 0) {
+            char line[512];
+            spu_task_slots_stats(&s_spu_slots, line, sizeof line, 0);
+            fprintf(stderr, "[spu_workload] task pool: tasks=%llu slots: %s", n, line);
+        }
+        return 1;
+    }
     if (spu_task_pool_enabled()) {
         if (!spu_task_pool_submit(&s_spu_task_pool, &j->pool_item, spu_async_pool_run, j)) {
             free(j);

@@ -1341,6 +1341,9 @@ static void spu_ch_wait(spu_context* ctx, uint32_t channel, const char* op)
 
     ctx->status = SPU_STATUS_WAITING_CHANNEL;
     yz_lockstep_block_begin(ctx);          /* release the run token before the OS wait */
+#ifndef _WIN32
+    { extern void spu_task_slots_block_begin(void); spu_task_slots_block_begin(); }   /* B4S research */
+#endif
     {
         unsigned long long start = GetTickCount64(), next_hb = 2000;
         while (!spu_ch_ready(ctx, channel)) {
@@ -1364,6 +1367,9 @@ static void spu_ch_wait(spu_context* ctx, uint32_t channel, const char* op)
             }
         }
     }
+#ifndef _WIN32
+    { extern void spu_task_slots_block_end(void); spu_task_slots_block_end(); }
+#endif
     yz_lockstep_block_end(ctx);            /* rejoin the rotation, reacquire the token */
     if (ft_t0) spu_ft_wait_span(ctx, channel, ft_t0);
     ctx->status = SPU_STATUS_RUNNING;

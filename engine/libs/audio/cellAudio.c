@@ -438,6 +438,68 @@ static inline float ld_be_f32(const float* p)
     return f;
 }
 
+/* B4S research (research/audio-stats): PS3_AUDIO_STATS=<file> appends one line per second of the game's
+ * PCM as the mixer consumes it from the port rings: port blocks consumed and how many held any non-zero
+ * sample (the mixer clears a block after reading it, so an all-zero block in battle is one the game did not
+ * write in time), non-finite and clipped (|x| > 1) samples, RMS, peak, DC and the longest run of all-zero
+ * blocks. `t` is CLOCK_BOOTTIME seconds (= /proc/uptime), so a driver can aggregate the lines of a window.
+ * Real time is 187.5 blocks per port per second (48 kHz / 256). */
+typedef struct {
+    unsigned long long blocks, nz_blocks, samples, nonfinite, clipped;
+    double sumsq, sum, peak;
+    unsigned zero_run, zero_run_max;
+} audio_pcm_stats;
+static audio_pcm_stats s_pcm;
+static int audio_stats_on(void)
+{
+    static int on = -1;
+    if (on < 0) { const char* e = getenv("PS3_AUDIO_STATS"); on = (e && *e) ? 1 : 0; }
+    return on;
+}
+static void audio_stats_block(const float* src, u32 n)
+{
+    int nz = 0;
+    for (u32 i = 0; i < n; i++) {
+        const float x = ld_be_f32(&src[i]);
+        if (x != 0.0f) nz = 1;
+        if (!isfinite(x)) { s_pcm.nonfinite++; continue; }
+        const double a = fabs((double)x);
+        if (a > 1.0) s_pcm.clipped++;
+        if (a > s_pcm.peak) s_pcm.peak = a;
+        s_pcm.sumsq += (double)x * x;
+        s_pcm.sum += x;
+    }
+    s_pcm.samples += n;
+    s_pcm.blocks++;
+    if (nz) { s_pcm.nz_blocks++; s_pcm.zero_run = 0; }
+    else if (++s_pcm.zero_run > s_pcm.zero_run_max) s_pcm.zero_run_max = s_pcm.zero_run;
+}
+static void audio_stats_flush(void)
+{
+#if !defined(_WIN32)
+    static uint64_t next_ns;
+    struct timespec ts;
+    clock_gettime(CLOCK_BOOTTIME, &ts);
+    const uint64_t now = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+    if (!next_ns) { next_ns = now + 1000000000ull; return; }
+    if (now < next_ns) return;
+    next_ns += 1000000000ull;
+    if (now > next_ns + 5000000000ull) next_ns = now + 1000000000ull;   /* after a long stall */
+    const char* path = getenv("PS3_AUDIO_STATS");
+    FILE* f = path ? fopen(path, "a") : NULL;
+    if (f) {
+        const double n = s_pcm.samples ? (double)s_pcm.samples : 1.0;
+        fprintf(f, "t=%.3f blocks=%llu nz_blocks=%llu samples=%llu nonfinite=%llu clipped=%llu rms=%.6f peak=%.6f "
+                   "dc=%.6f zero_run_max=%u\n", now / 1e9, s_pcm.blocks, s_pcm.nz_blocks, s_pcm.samples,
+                s_pcm.nonfinite, s_pcm.clipped, sqrt(s_pcm.sumsq / n), s_pcm.peak, s_pcm.sum / n, s_pcm.zero_run_max);
+        fclose(f);
+    }
+    const unsigned run = s_pcm.zero_run;
+    memset(&s_pcm, 0, sizeof s_pcm);
+    s_pcm.zero_run = run;            /* a run may continue into the next second */
+#endif
+}
+
 /* Mix one block from all active ports into s_mix_buffer (stereo float) */
 static void audio_mix_one_block(void)
 {
@@ -533,6 +595,8 @@ static void audio_mix_one_block(void)
             s_mix_buffer[s * 2 + 0] += left;
             s_mix_buffer[s * 2 + 1] += right;
         }
+
+        if (audio_stats_on()) audio_stats_block(src, CELL_AUDIO_BLOCK_SAMPLES * nch);   /* B4S research */
 
         /* Firmware clears a ring-buffer block after consuming it. Besides
          * preventing stale PCM from replaying when a producer stalls, the
@@ -733,6 +797,7 @@ static void* audio_mix_thread_func(void* arg)
         audio_dump_mix();
         audio_backend_submit(s_mix_buffer, CELL_AUDIO_BLOCK_SAMPLES);
         audio_notify_event_queues();
+        if (audio_stats_on()) audio_stats_flush();   /* B4S research: PS3_AUDIO_STATS */
         /* AUDIO_PEAK=1: the loudest sample of every second of mixed output (187.5 blocks of 256). */
         { static int pk_on = -1; if (pk_on < 0) pk_on = getenv("AUDIO_PEAK") ? 1 : 0;
           if (pk_on) {
