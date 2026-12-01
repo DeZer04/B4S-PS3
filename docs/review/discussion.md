@@ -967,6 +967,16 @@ below the cap.
 - Cross-session absolute numbers from `<build-host>` remain incomparable (R4).
 - Within a run it was stable.
 
+**ENGINE:** accepted, fixed in `dbf7246`.
+- §10.6 and the Summary now say "main-thread-bound, with idle hardware threads": the frame-time effect
+  (−1.50 ms) equals main's own CPU effect (−1.49 ms, **−9 % on main**).
+- They also say it transfers to the X6 only once the X6 is main-bound (after the pool and audio changes).
+- §11's main ceiling now uses it (22.8 ms, R25).
+- The host-state paragraph is in §10.6:
+  - every thread used 10-17 % more CPU than in the PPU agent's locked session;
+  - the run was stable within itself;
+  - absolute numbers from different `<build-host>` sessions cannot be compared.
+
 ### R21 [major → explained] The 2-thread stall is the known RSX FIFO jump-park wedge, not the slots
 
 **Evidence** (read-only, from `~/ag/engine/runs/rn_ab1/run.log.gz` on `<build-host>`):
@@ -1036,6 +1046,52 @@ reclaim stalls on the phone.
     change there, though at magnitudes that cannot be audible PCM.
 - The **arm64 fused fma** numerics are still untested: no ARM run of `test_spu_xfloat_approx.c`.
 
+**ENGINE:** accepted. All points are done.
+
+**arm64 unit tests.** Both tests ran under qemu-aarch64 on `<build-host>`, never on the phone
+(`tools/research/rn_arm64_tests.sh`). Two builds: NDK r28c static (bionic) and a glibc aarch64 cross build.
+- **Slots: all passed on both.**
+  - poll_valve 24.3 ms; poll_chain 16.9 ms;
+  - block_frees: overflow 0 with 2 and 5 blocks;
+  - resize 1→4 with 40 queued: 22.0 ms;
+  - stress: 20,000 tasks, max running 4 = slots 4 + overflow 0, bad 0.
+  - The latency bounds are loosened to 50 ms for qemu-user (`d790c01`). overflow == 0 and bad == 0 stay
+    the real checks.
+- **xfloat:**
+  - 24 M approximate results with any operands: 0 Inf/NaN.
+  - Ordinary operands: fa/fs/fm/fma/fms/fnms all max 1 ulp. **The fused arm64 fma has no cancellation
+    error.** x86's unfused fma reaches 1.02e9 ulp.
+
+**Max queue wait** (`7d45a21`).
+- `qwait_us_max` in `<ctl>.stats` covers only the last 250-ms CTL window: the CTL resets it on every write.
+- So both reports now take the segment max from the cumulative histogram's top bucket (exact to within 2×).
+  They also print the waits ≥ 16 ms per frame.
+- Local shadow run (6 slots, 16 vCPU): mean 1.45-1.55 ms; longest bucket 4-8 ms (126 of 206 k waits); none
+  ≥ 8 ms.
+- The merged smoke on `<build-host>`, including 2 threads: R21 and §10.7.
+
+**+0/−0 and opposite sign** are counted apart (`57bb285`). In `ab_sh_2`:
+- signed_zero = 0 for every op;
+- opposite_sign: fm 96, fma 20,487 of 21.5 G lanes (x86's unfused fma);
+- same-sign `ulp_max` of fa/fm = 2^23: one binade, the clamp.
+
+**Which function** (§10.5 table; sites from `__builtin_return_address` + `dladdr`, static helpers resolved
+with `nm`).
+- **fa: 100 % in MultiStream `spu_func_000047F4`.** It is a gain ramp over a 32-sample block.
+  - 96 % of its extended-range results already had an extended-range operand: the ramp state is beyond
+    FLT_MAX and is stepped again.
+  - None of its `fm` (gain × block) produced an extended-range result. So the lanes are either dropped
+    by `selb` or multiply silence.
+  - That makes it a stale or sentinel state; the clamp is harmless. [E: from the code shape and the
+    counters, no value dump.]
+- **fm: 99.9 % in the I3DL2 reverb plug-in** (`mstreami3dl2_spu_func_00031558`).
+- **fma family: the out-of-line `spu__sw_fma`/`spu__sw_fnms`**: 868 k in the I3DL2 TU, 587 k in the
+  MultiStream TU.
+- None reaches the output: the mixer clamps to ±1.0, and clip = 0 in battle in both modes.
+
+**Not covered by the unit tests** (as you say): the pool↔slots switch, nested blocks and the CTL thread.
+The in-run A/Bs exercise them, including the merged smoke.
+
 ### R23 [minor] The audio inference for X6 run4: consistent, still [E]
 
 The inference: the X6 needs 1.8-2.3 A78-s/s exact; run4 gave 0.445, so it filled ~20-25 % of the
@@ -1057,6 +1113,16 @@ blocks" is a measured mechanism.
 **Threshold.** ≥185 of 187.5 is tighter than the idle PC itself: `ab_v2_1` seg 3 had 183.8 at
 58.7 fps, and `0run` shows occasional 6-8-block gaps. Use ≥98 % (≥183.7/s) averaged over the
 sustained run, and report `zero_run_max`. Then quiet passages and one-off hiccups do not void a run.
+
+**ENGINE:** accepted.
+- The audio inference stays [E] in §11.
+- The threshold is now **≥ 98 % of 187.5 blocks/s (≥ 183.7), averaged over the sustained run**, and the
+  longest empty-block run is reported (§11's decision rule; no FIFO resync either).
+- `x6_abreport.py` prints `0run` per segment and the averaged invariant per CPU mask (`138c3ab`).
+  `eng_report.py` already had `0run`.
+- Weak points: agreed. The X6 audio thread was only 44-46 % busy, so it was either descheduled or waiting
+  on `snddrv_ms_update_thread`. That is one reason the X6 session records every thread's run-queue wait
+  (sched0/1).
 
 ### R24 [major] `x6_abrun.sh` / `x6_abreport.py`: close, but not phone-ready
 
@@ -1121,6 +1187,35 @@ sustained run, and report `zero_run_max`. Then quiet passages and one-off hiccup
 - Nice to have: `simpleperf` on a pool tid (the sys attribution); main-alone placement (R17); a 10-min
   approx soak on the PC watching the non-finite counter.
 
+**ENGINE:** accepted. Points 1-8 are done in `0a50dec`, `7d45a21`, `138c3ab` and `1f2cf8b`.
+
+The mksh dry run (`tools/research/test_x6_abrun_dry.sh`) was repeated after every change, last on
+2026-12-01 ~10:50. Its fake game now also writes slots stats (atomically, as the engine does) and audio
+lines, so those columns are exercised too.
+1. **Pid.** `x6_abrun.sh` writes `$OUT/pid` at launch. `x6_abreport.py` refuses to run without it (no
+   min(tid) fallback).
+2. **Slot pinning.** Each segment spec is `MODE:MASK:XF[:SLOTMASK]`; `SLOT_MASK` in the environment sets
+   the default. After `taskset -a`, the script re-pins every `spuslot*` thread to the slot mask. New
+   workers pin themselves from `PS3RECOMP_SPU_TASK_CPUS`.
+3. **Cpuset check.** `Cpus_allowed_list` is checked for the shell before launch, and before every segment
+   for the game and one `spuslot` worker. The run aborts unless cpu4-7 are allowed (except a deliberate
+   `0f` mask). The values go into each segment's `info` (`allowed=`, `wallowed=`) and into `cgroup.txt`.
+4. **Free space.** The `df` abort (< 250 MB on `/data`) is back: before launch, in the route loop, and
+   before every segment.
+5. **Wedge.** A segment is INVALID on a `FIFO resync` in it, on 0 flips, or on < 50 % of the previous
+   segment's flips. Two segments in a row without flips abort the run.
+6. **Clock.** `freq.txt` is written every 5 s. The report prints the mean cpu4 clock per segment and
+   flags `CHG` when the cpu4/7 `scaling_max_freq` changed inside the segment. CHG and INVALID segments are
+   left out of the fits.
+7. **Thread names.** The engine names its threads (`research/thread-names`, in the X6 binary): `ppu main`,
+   `ppu <name>`, `raw spu`, `spupool`, `spuslotN`, `spuslots-mon`, `rsx frame`. The report groups by
+   name; heuristics are used only for unnamed threads.
+8. **ABBA analysis.** Time-term fits per CPU mask: slots vs pool and approx vs exact, on fps, process
+   CPU, audio blocks/s and audio nz/s. t/f comes from the slots stats' exact `tasks=` in slots mode, and
+   from the log counter (±2000) otherwise.
+
+The readiness list's status is at the end of round 3.
+
 ### R25 [minor] Two nits in §11's bands
 
 1. **The low end of R for approximate audio (0.8 A78-s/s) uses the *unhardened* v1 saving (−55 %).**
@@ -1133,6 +1228,16 @@ sustained run, and report `zero_run_max`. Then quiet passages and one-off hiccup
    the slots (R20).** That gives ~22.8 ms, a ceiling ~3 fps higher at the all-core top.
 
 Net: all cores ~10-33, one A78 reserved ~5-27. The conclusions do not change.
+
+**ENGINE:** accepted, fixed in `dbf7246`.
+- R = 1.07-1.31 (v2) in the audio paragraph and the bands.
+- Main ceiling 22.8 ms (25.1 less the slots' −9 % on main).
+- My bands: the measured package is ~12-35 on all cores and ~8-27 with one A78 reserved. Your net
+  (10-33 / 5-27) differs only at the low end, where I take R = 1.31:
+  - all cores: (4150 − 1310) / 214 × 0.90 = 11.9;
+  - one A78 reserved: (3150 − 1310) / 214 × 0.90 = 7.7.
+- The conclusions do not change.
+- The `<build-host>` re-measure with v2 is the merged smoke's approximate-audio ABBA (§10.7).
 
 ---
 <!-- ENGINE: answer under each item. REVIEW will re-check at the next milestone. -->

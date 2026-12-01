@@ -7,10 +7,11 @@ Per segment: fps over the measured window; CPU ms/frame of the main thread, the 
 the MultiStream raw SPU ("raw spu") and the RSX frame thread, by thread name (research/thread-names); the
 process; A55 (cpu0-3) and A78 (cpu4-7) busy %; main's run-queue wait; SPU tasks per frame (from the slot
 scheduler's own counter when slots run, else the log counter, granularity 2000 tasks); valve per frame, mean
-and max queue wait (the histogram's top bucket); audio blocks/s and blocks with data (real time 187.5);
-direct reclaim; the cpu4/7 clock (mean cur, and a flag when the cap changed inside the segment); INVALID
+and max queue wait (the histogram's top bucket) and waits >= 16 ms per frame; audio blocks/s, blocks with data
+(real time 187.5) and the longest run of empty blocks; direct reclaim; the cpu4/7 clock (mean cur, and a flag when the cap changed inside the segment); INVALID
 segments (FIFO resync, no flips, < 50 % of the previous segment's flips) are shown and left out of the fits.
-Then time-term fits (value = a + b*segment + c*factor) for slots vs pool and approx vs exact, per CPU mask.
+Then, per CPU mask, the audio invariant (blocks/s averaged over the valid segments >= 98 % of 187.5, review R23)
+and time-term fits (value = a + b*segment + c*factor) for slots vs pool and approx vs exact.
 """
 import os
 import re
@@ -116,8 +117,8 @@ if os.path.exists(os.path.join(d, "cgroup.txt")):
     print("cgroup/cpuset: " + " | ".join(l.strip() for l in open(os.path.join(d, "cgroup.txt")) if l.strip())[:300])
 
 hdr = ("segment", "fps", "proc", "sys", "main", "m.rqw", "spu", "fiber", "audio", "rsx", "A55%", "A78%", "t/f",
-       "ovf/f", "qw.mean", "qw.max", "aud.b/s", "aud.nz/s", "dscan", "c4MHz", "cap")
-print("%-22s %6s %6s %5s %6s %6s %6s %6s %6s %5s %5s %5s %6s %6s %7s %7s %7s %8s %6s %6s %4s" % hdr)
+       "ovf/f", "qw.mean", "qw.max", "qw16/f", "aud.b/s", "aud.nz/s", "0run", "dscan", "c4MHz", "cap")
+print("%-22s %6s %6s %5s %6s %6s %6s %6s %6s %5s %5s %5s %6s %6s %7s %7s %7s %7s %8s %5s %6s %6s %4s" % hdr)
 segs = []
 for seg in sorted(x for x in os.listdir(d) if x.startswith("seg")):
     S = os.path.join(d, seg)
@@ -152,9 +153,13 @@ for seg in sorted(x for x in os.listdir(d) if x.startswith("seg")):
         idle = sum(cp1[c][1] - cp0[c][1] for c in cpus if c in cp1 and c in cp0)
         return 100.0 * (tot - idle) / tot if tot else float("nan")
 
-    tpf, ovf, qmean, qmax = float("nan"), float("nan"), float("nan"), "-"
+    tpf, ovf, qmean, qmax, q16 = float("nan"), float("nan"), float("nan"), "-", float("nan")
+    a = b = {}
     if os.path.exists(os.path.join(S, "slots0")) and os.path.exists(os.path.join(S, "slots1")):
         a, b = kv(open(os.path.join(S, "slots0")).read()), kv(open(os.path.join(S, "slots1")).read())
+        if not all(k in a and k in b for k in ("overflow", "tasks", "queued", "qwait_us_total")):
+            a = b = {}                           # a stats file caught half-written or from an older build: no slots columns
+    if a:
         ovf = (int(b["overflow"]) - int(a["overflow"])) / flips
         dt = int(b["tasks"]) - int(a["tasks"])
         if dt > 0:
@@ -168,6 +173,7 @@ for seg in sorted(x for x in os.listdir(d) if x.startswith("seg")):
             lims = ["<1", "<2", "<4", "<8", "<16", "<32", "<64", ">=64"]
             top = max((i for i, v in enumerate(dh) if v > 0), default=None)
             qmax = lims[top] if top is not None else "-"
+            q16 = sum(dh[5:]) / flips             # queue waits >= 16 ms (a frame or more) per frame
     if tpf != tpf:
         k0 = open(os.path.join(S, "tasks0")).read().strip(); k1 = open(os.path.join(S, "tasks1")).read().strip()
         if k0.isdigit() and k1.isdigit():
@@ -175,27 +181,34 @@ for seg in sorted(x for x in os.listdir(d) if x.startswith("seg")):
     rows = [r for r in audio if "t" in r and u0 + 1 <= float(r["t"]) <= u1]
     ab = sum(int(r["blocks"]) for r in rows) / len(rows) if rows else float("nan")
     anz = sum(int(r["nz_blocks"]) for r in rows) / len(rows) if rows else float("nan")
+    zrun = max((int(r.get("zero_run_max", 0)) for r in rows), default=-1)   # longest run of empty blocks (R23)
     v0, v1 = vm_lines(os.path.join(S, "vmstat0")), vm_lines(os.path.join(S, "vmstat1"))
     dscan = sum(v1.get(x, 0) - v0.get(x, 0) for x in v1 if x.startswith("pgscan_direct"))
     fr = [f for f in freq if u0 <= f[0] <= u1]
     c4 = sum(f[1] for f in fr) / len(fr) / 1000.0 if fr else float("nan")
     capchg = "CHG" if fr and (len(set(f[2] for f in fr)) > 1 or len(set(f[4] for f in fr)) > 1) else "ok"
-    print("%-22s %6.2f %6.1f %5.1f %6.1f %6.2f %6.1f %6.1f %6.1f %5.1f %5.0f %5.0f %6.1f %6.3f %7.1f %7s %7.1f %8.1f %6d %6.0f %4s%s" % (
+    print("%-22s %6.2f %6.1f %5.1f %6.1f %6.2f %6.1f %6.1f %6.1f %5.1f %5.0f %5.0f %6.1f %6.3f %7.1f %7s %7.4f %7.1f %8.1f %5d %6d %6.0f %4s%s" % (
         seg[:22], fps, proc, psys, cats.get("main", 0), mrq, cats.get("spu", 0), cats.get("fiber", 0), cats.get("audio", 0),
-        cats.get("rsx", 0), busy(range(0, 4)), busy(range(4, 8)), tpf, ovf, qmean, qmax, ab, anz, dscan, c4, capchg,
+        cats.get("rsx", 0), busy(range(0, 4)), busy(range(4, 8)), tpf, ovf, qmean, qmax, q16, ab, anz, zrun, dscan, c4, capchg,
         "  INVALID (%s)" % inval if inval else ""))
     m = re.match(r"seg(\d+)_m(\d+)_c([0-9a-fA-F]+)_x(\d)", seg)
     if m and not inval and capchg != "CHG":
-        segs.append((int(m.group(1)), int(m.group(2)), m.group(3), int(m.group(4)), fps, proc, anz))
+        segs.append((int(m.group(1)), int(m.group(2)), m.group(3), int(m.group(4)), fps, proc, anz, ab))
 print("(ms CPU per frame; m.rqw = main run-queue wait ms/frame; t/f = SPU tasks/frame; ovf/f = slot valve per frame;\n"
-      " qw = queue wait ms (mean, and the top histogram bucket); aud = audio port blocks/s, real time 187.5; dscan =\n"
+      " qw = queue wait ms (mean, and the top histogram bucket = the segment max to 2x; qw16/f = waits >= 16 ms per frame); aud = audio port blocks/s, real time 187.5; dscan =\n"
       " direct-reclaim pages; c4MHz = mean cpu4 clock; cap CHG = the cpu4/7 cap changed inside the segment)")
+for mask in sorted(set(s[2] for s in segs)):
+    v = [s[7] for s in segs if s[2] == mask and s[7] == s[7]]
+    if v:
+        m = sum(v) / len(v)
+        print("audio invariant, mask %s: %.1f blocks/s averaged over %d valid segments = %.1f %% of 187.5 -> %s"
+              % (mask, m, len(v), 100.0 * m / 187.5, "ok" if m >= 0.98 * 187.5 else "FAIL (< 98 %)"))
 print("\nTime-term fits (INVALID and CHG segments left out):")
 for mask in sorted(set(s[2] for s in segs)):
     for name, sel, fac in (("slots vs pool (exact)", lambda s: s[3] == 0, lambda s: 1 if s[1] > 0 else 0),
                            ("approx vs exact (slots on)", lambda s: s[1] > 0, lambda s: s[3])):
         rows = [s for s in segs if s[2] == mask and sel(s)]
-        for label, idx in (("fps", 4), ("proc ms/frame", 5), ("audio nz/s", 6)):
+        for label, idx in (("fps", 4), ("proc ms/frame", 5), ("audio blocks/s", 7), ("audio nz/s", 6)):
             r = ols([(s[0], fac(s), s[idx]) for s in rows if s[idx] == s[idx]])
             if r:
                 print("mask %-4s %-27s %-14s effect %+7.2f (se %.2f, t %+.1f), drift %+.2f/segment, n=%d"
