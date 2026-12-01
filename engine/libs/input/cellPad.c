@@ -789,6 +789,43 @@ static unsigned long long pad_now_ms(void)
 #endif
 }
 
+/* B4S: an on-screen pad drawn by the host (the Android app's touch controls, port/android_app.c) is laid
+ * over port 0, so it works beside a gamepad whichever port SDL gave that. The host fills CELL_PAD_CTRL_*
+ * bits and the sticks as 0..255, or -1 for a stick no finger holds (the pad's own then counts), and
+ * returns nonzero while it has anything to say. Without a host definition this is a null weak symbol. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((weak)) int ps3recomp_pad_overlay(unsigned* buttons, int sticks[4]);
+
+static void pad_apply_overlay(void)
+{
+    unsigned b = 0;
+    int st[4] = { -1, -1, -1, -1 };
+    if (!ps3recomp_pad_overlay || !ps3recomp_pad_overlay(&b, st)) return;
+    PadHostState* hs = &s_host_state[0];
+    const u16 btns = (u16)(hs->buttons | b);
+    hs->buttons = btns;
+    hs->connected = 1;
+    if (st[0] >= 0) hs->analog_lx = (u8)st[0];
+    if (st[1] >= 0) hs->analog_ly = (u8)st[1];
+    if (st[2] >= 0) hs->analog_rx = (u8)st[2];
+    if (st[3] >= 0) hs->analog_ry = (u8)st[3];
+    if (b & CELL_PAD_CTRL_L2) hs->trigger_l2 = 255;
+    if (b & CELL_PAD_CTRL_R2) hs->trigger_r2 = 255;
+    if (b & CELL_PAD_CTRL_UP)       hs->press_up = 255;
+    if (b & CELL_PAD_CTRL_DOWN)     hs->press_down = 255;
+    if (b & CELL_PAD_CTRL_LEFT)     hs->press_left = 255;
+    if (b & CELL_PAD_CTRL_RIGHT)    hs->press_right = 255;
+    if (b & CELL_PAD_CTRL_TRIANGLE) hs->press_triangle = 255;
+    if (b & CELL_PAD_CTRL_CIRCLE)   hs->press_circle = 255;
+    if (b & CELL_PAD_CTRL_CROSS)    hs->press_cross = 255;
+    if (b & CELL_PAD_CTRL_SQUARE)   hs->press_square = 255;
+    if (b & CELL_PAD_CTRL_L1)       hs->press_l1 = 255;
+    if (b & CELL_PAD_CTRL_R1)       hs->press_r1 = 255;
+}
+#else
+static void pad_apply_overlay(void) {}
+#endif
+
 static void pad_poll_backend(void)
 {
     static unsigned long long s_last_ms = 0;
@@ -807,6 +844,7 @@ static void pad_poll_backend(void)
     pad_poll_sdl2();
 #endif
     if (!s_host_state[0].connected) pad_poll_keyboard();
+    pad_apply_overlay();   /* B4S */
     pad_track_assign();
     pad_unlock();
 }
