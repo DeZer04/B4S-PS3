@@ -14,7 +14,12 @@
 # sched0/1, ctxt0/1, cpu0/1 (/proc/stat), vmstat0/1, slots0/1, xf0/1, tasks0/1 and INVALID when the
 # segment had a FIFO resync or < 50 % of the previous segment's flips. Run-wide: pid, freq.txt (every 5 s),
 # cgroup.txt, meminfo0/1.txt, audio_stats.txt, run.log. Analyse on the PC: tools/x6_abreport.py OUT_DIR.
-# Aborts: free space < 250 MB on /data, cpu4-7 not allowed for the game, two segments in a row without flips.
+# Aborts: free space < 250 MB on /data, cpu4-7 not allowed for the game or a slot worker, two segments in a row
+# without flips, MemAvailable < X6_MEM_MIN_KB (512000) or battery temp > X6_BAT_MAX (450 = 45.0 C), checked every
+# second on the route, every 10 s in the warm-up and around every segment (review R28.2). freq.txt also logs the
+# battery and two CPU thermal zones (types in thermal_zones.txt). taskset -a runs whenever the mask or the slot
+# mask changes, so no segment inherits the previous one's worker pinning (R28.7). The < 50 % flips rule compares
+# with the previous valid segment of the same mode and mask (R28.6). Host side: tools/x6_abhost.sh.
 P=${X6_P:-/data/local/tmp/b4s/ps3}; R=$P/run; TAG=${1:-ab}; SEG=${2:-30}; SEGS=$3; WARM=${4:-300}; GAP=${GAP:-10}
 OUT=$R/ab_$TAG; mkdir -p $OUT; PADF=$R/pad.txt; : > $PADF
 CTL=$R/slots.ctl; XCTL=$R/xfloat.ctl; AST=$R/audio_stats.txt
@@ -25,20 +30,29 @@ export GCM_PARK_GRACE_MS=${GCM_PARK_GRACE_MS:-5000}
 export PS3RECOMP_SPU_TASK_SLOTS_CTL=$CTL PS3RECOMP_SPU_XFLOAT_CTL=$XCTL PS3_AUDIO_STATS=$AST
 lowspace() { set -- $(df -k ${X6_DATA:-/data} | tail -n 1); [ "$4" -lt 250000 ]; }
 bigok() { case "$1" in *4*|*5*|*6*|*7*) return 0;; esac; return 1; }   # a CPU list that allows an A78
+BATF=/sys/class/power_supply/battery/temp; Z1=${X6_TZ1:-27}; Z2=${X6_TZ2:-67}
+unsafe() {   # prints the reason and returns 0 when the phone must not go on (review R28.2)
+  ma=$(grep MemAvailable /proc/meminfo | tr -s ' ' | cut -d' ' -f2); bt=$(cat $BATF 2>/dev/null); bt=${bt:-0}
+  [ "${ma:-0}" -lt ${X6_MEM_MIN_KB:-512000} ] && { echo "MemAvailable ${ma} kB < ${X6_MEM_MIN_KB:-512000}"; return 0; }
+  [ "$bt" -gt ${X6_BAT_MAX:-450} ] && { echo "battery temp $bt > ${X6_BAT_MAX:-450} (0.1 C)"; return 0; }
+  return 1
+}
 self_cpus=$(grep Cpus_allowed_list /proc/self/status | cut -f2)
 bigok "$self_cpus" || { echo "abort: this shell may not use cpu4-7 (Cpus_allowed_list $self_cpus): wrong cgroup"; exit 1; }
 lowspace && { echo "abort: less than 250 MB free on /data"; exit 1; }
+why=$(unsafe) && { echo "abort before launch: $why"; exit 1; }
 cd $R
 if [ -n "$X6_DRYRUN_PID" ]; then G=$X6_DRYRUN_PID; else ${X6_BIN:-$P/MyGameRecomp} $P/EBOOT.elf > $R/run.log 2>&1 & G=$!; fi
 T0=$(date +%s); echo "pid=$G t0=$T0 seg=$SEG warmup=$WARM segs=$SEGS"
 echo $G > $OUT/pid
 { cat /proc/$G/cgroup; echo "cpuset: $(cat /proc/$G/cpuset 2>/dev/null)"; grep Cpus_allowed_list /proc/$G/status; } > $OUT/cgroup.txt 2>&1
 cat /proc/meminfo > $OUT/meminfo0.txt
+for z in $Z1 $Z2; do echo "zone$z $(cat /sys/class/thermal/thermal_zone$z/type 2>/dev/null)"; done > $OUT/thermal_zones.txt
 up() { cut -d' ' -f1 /proc/uptime; }
 seen() { grep -q -F "$1" $R/run.log; }
 freqlog() {
   while kill -0 $G 2>/dev/null; do
-    echo "$(up) c0=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq) c4=$(cat /sys/devices/system/cpu/cpu4/cpufreq/scaling_cur_freq)/$(cat /sys/devices/system/cpu/cpu4/cpufreq/scaling_max_freq) c7=$(cat /sys/devices/system/cpu/cpu7/cpufreq/scaling_cur_freq)/$(cat /sys/devices/system/cpu/cpu7/cpufreq/scaling_max_freq)" >> $OUT/freq.txt
+    echo "$(up) c0=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq) c4=$(cat /sys/devices/system/cpu/cpu4/cpufreq/scaling_cur_freq)/$(cat /sys/devices/system/cpu/cpu4/cpufreq/scaling_max_freq) c7=$(cat /sys/devices/system/cpu/cpu7/cpufreq/scaling_cur_freq)/$(cat /sys/devices/system/cpu/cpu7/cpufreq/scaling_max_freq) bat=$(cat $BATF 2>/dev/null) tz$Z1=$(cat /sys/class/thermal/thermal_zone$Z1/temp 2>/dev/null) tz$Z2=$(cat /sys/class/thermal/thermal_zone$Z2/temp 2>/dev/null)" >> $OUT/freq.txt
     sleep 5
   done
 }
@@ -77,6 +91,7 @@ while :; do
   kill -0 $G 2>/dev/null || { echo "t=$now game exited"; break; }
   [ $now -gt ${TMAX:-2400} ] && { echo "t=$now timeout in phase $PH"; break; }
   lowspace && { echo "t=$now free space < 250 MB: abort"; break; }
+  why=$(unsafe) && { echo "t=$now abort: $why"; break; }
   if seen "$MS" || { [ $PH = 8 ] && seen "sound/voice/v3_h_0"; }; then
     echo "t=$now milestone $MS"
     [ $PH = 8 ] && { TB=$now; INB=1; break; }
@@ -92,16 +107,24 @@ while :; do
 done
 if [ $INB = 1 ]; then
   echo "battle at t=$TB; warm-up ${WARM}s (check freq.txt: the cpu4-7 cap must be steady before the segments)"
-  sleep $WARM
-  i=0; curmask=""; prevflips=0; zero=0
+  w=0; ok=1
+  while [ $w -lt $WARM ]; do
+    st=$((WARM - w)); [ $st -gt 10 ] && st=10; sleep $st; w=$((w + st))
+    why=$(unsafe) && { echo "abort in the warm-up: $why"; ok=0; break; }
+  done
+  [ $ok = 1 ] || SEGS=""
+  i=0; curmask=""; curslot="-"; zero=0
   for spec in $SEGS; do
     i=$((i + 1))
     mode=${spec%%:*}; rest=${spec#*:}; mask=${rest%%:*}; rest2=${rest#*:}; xf=${rest2%%:*}; slotmask=${rest2#*:}
     [ "$rest2" = "$rest" ] && xf=0; [ "$slotmask" = "$rest2" ] && slotmask=${SLOT_MASK:-}
     D=$OUT/$(printf "seg%02d_m%s_c%s_x%s" $i $mode $mask $xf); mkdir -p $D
     lowspace && { echo "free space < 250 MB: abort before segment $i"; break; }
+    why=$(unsafe) && { echo "abort before segment $i: $why"; break; }
     echo $mode > $CTL; echo $xf > $XCTL
-    [ "$mask" != "$curmask" ] && { taskset -a -p $mask $G > /dev/null 2>&1 || echo "taskset failed: $mask"; curmask=$mask; }
+    if [ "$mask" != "$curmask" ] || [ "$slotmask" != "$curslot" ]; then
+      taskset -a -p $mask $G > /dev/null 2>&1 || echo "taskset failed: $mask"; curmask=$mask; curslot=$slotmask
+    fi
     if [ -n "$slotmask" ]; then   # taskset -a above also re-masked the slot workers: put them back
       for t in /proc/$G/task/*; do case "$(cat $t/comm 2>/dev/null)" in spuslot*) taskset -p $slotmask ${t##*/} > /dev/null 2>&1;; esac; done
     fi
@@ -120,11 +143,15 @@ if [ $INB = 1 ]; then
     fl=$((c1 - c0))
     if [ $((r1 - r0)) -gt 0 ]; then echo "FIFO resync x$((r1 - r0))" > $D/INVALID
     elif [ $fl -eq 0 ]; then echo "no flips" > $D/INVALID
-    elif [ $prevflips -gt 0 ] && [ $((fl * 2)) -lt $prevflips ]; then echo "flips $fl < 50 % of the previous $prevflips" > $D/INVALID; fi
+    else
+      pf=$(cat $OUT/.flips_${mode}_$mask 2>/dev/null); pf=${pf:-0}   # previous valid segment, same mode and mask
+      [ $pf -gt 0 ] && [ $((fl * 2)) -lt $pf ] && echo "flips $fl < 50 % of the previous $pf (mode $mode, mask $mask)" > $D/INVALID
+    fi
     [ -f $D/INVALID ] && echo "segment $i INVALID: $(cat $D/INVALID)"
     [ $fl -eq 0 ] && zero=$((zero + 1)) || zero=0
     [ $zero -ge 2 ] && { echo "two segments without flips: the game is wedged, abort"; break; }
-    prevflips=$fl
+    [ -f $D/INVALID ] || echo $fl > $OUT/.flips_${mode}_$mask
+    why=$(unsafe) && { echo "abort after segment $i: $why"; break; }
     echo "segment $i done: $(tr '\n' ' ' < $D/info)"
   done
 fi

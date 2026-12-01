@@ -4,13 +4,16 @@
   x6_abreport.py OUT_DIR [HZ]          OUT_DIR = .../run/ab_TAG pulled with adb (contains pid and seg*/)
 
 Per segment: fps over the measured window; CPU ms/frame of the main thread, the SPU slots/pool, nativeFiber,
-the MultiStream raw SPU ("raw spu") and the RSX frame thread, by thread name (research/thread-names); the
+the MultiStream audio (a "raw spu" thread, or on the merged tree the one spupool thread its long-lived task keeps)
+and the RSX frame thread, by thread name (research/thread-names); the
 process; A55 (cpu0-3) and A78 (cpu4-7) busy %; main's run-queue wait; SPU tasks per frame (from the slot
 scheduler's own counter when slots run, else the log counter, granularity 2000 tasks); valve per frame, mean
 and max queue wait (the histogram's top bucket) and waits >= 16 ms per frame; audio blocks/s, blocks with data
 (real time 187.5) and the longest run of empty blocks; direct reclaim; the cpu4/7 clock (mean cur, and a flag when the cap changed inside the segment); INVALID
-segments (FIFO resync, no flips, < 50 % of the previous segment's flips) are shown and left out of the fits.
-Then, per CPU mask, the audio invariant (blocks/s averaged over the valid segments >= 98 % of 187.5, review R23)
+segments (FIFO resync, no flips, < 50 % of the flips of the previous valid segment with the same mode and mask) are
+shown and left out of the fits.
+Then, per CPU mask and xfloat mode, the audio invariant (blocks/s WITH DATA averaged over the valid segments >= 98 %
+of 187.5, review R23)
 and time-term fits (value = a + b*segment + c*factor) for slots vs pool and approx vs exact.
 """
 import os
@@ -78,25 +81,44 @@ def category(comm, tid, main):
     return "other"
 
 
+def solve(A, b):
+    """Gauss-Jordan with partial pivoting; returns (x, inverse) or None when singular."""
+    n = len(A)
+    M = [list(A[i]) + [b[i]] + [1.0 if j == i else 0.0 for j in range(n)] for i in range(n)]
+    for c in range(n):
+        piv = max(range(c, n), key=lambda r: abs(M[r][c]))
+        if abs(M[piv][c]) < 1e-12:
+            return None
+        M[c], M[piv] = M[piv], M[c]
+        f = M[c][c]
+        M[c] = [v / f for v in M[c]]
+        for r in range(n):
+            if r != c and M[r][c]:
+                g = M[r][c]
+                M[r] = [v - g * w for v, w in zip(M[r], M[c])]
+    return [M[i][n] for i in range(n)], [M[i][n + 1:] for i in range(n)]
+
+
 def ols(rows):
+    """rows: (segment, factor, y) or (segment, factor, covariate, y). Fits y = a + b*segment + c*factor [+ d*cov];
+    returns (c, se(c), b, n) or None."""
     n = len(rows)
-    if n < 4 or len(set(r[1] for r in rows)) < 2:
+    if n == 0:
         return None
-    X = [[1.0, float(r[0]), float(r[1])] for r in rows]
-    y = [r[2] for r in rows]
-    A = [[sum(X[k][i] * X[k][j] for k in range(n)) for j in range(3)] for i in range(3)]
-    a, b, c = A[0]; e1, e, f = A[1]; g, h, i = A[2]
-    det = a * (e * i - f * h) - b * (e1 * i - f * g) + c * (e1 * h - e * g)
-    if abs(det) < 1e-12:
+    k = 3 if len(rows[0]) == 3 else 4
+    if n < k + 1 or len(set(r[1] for r in rows)) < 2:
         return None
-    inv = [[(e * i - f * h) / det, (c * h - b * i) / det, (b * f - c * e) / det],
-           [(f * g - e1 * i) / det, (a * i - c * g) / det, (c * e1 - a * f) / det],
-           [(e1 * h - e * g) / det, (b * g - a * h) / det, (a * e - b * e1) / det]]
-    rhs = [sum(X[k][q] * y[k] for k in range(n)) for q in range(3)]
-    beta = [sum(inv[r][q] * rhs[q] for q in range(3)) for r in range(3)]
-    res = [y[k] - sum(beta[q] * X[k][q] for q in range(3)) for k in range(n)]
-    s2 = sum(v * v for v in res) / (n - 3) if n > 3 else float("nan")
-    return beta[2], (s2 * inv[2][2]) ** 0.5, beta[1], n
+    X = [[1.0, float(r[0]), float(r[1])] + ([float(r[2])] if k == 4 else []) for r in rows]
+    y = [r[-1] for r in rows]
+    A = [[sum(X[q][i] * X[q][j] for q in range(n)) for j in range(k)] for i in range(k)]
+    rhs = [sum(X[q][i] * y[q] for q in range(n)) for i in range(k)]
+    sol = solve(A, rhs)
+    if sol is None:
+        return None
+    beta, inv = sol
+    res = [y[q] - sum(beta[i] * X[q][i] for i in range(k)) for q in range(n)]
+    s2 = sum(v * v for v in res) / (n - k)
+    return beta[2], (s2 * inv[2][2]) ** 0.5 if inv[2][2] > 0 else float("nan"), beta[1], n
 
 
 pidf = os.path.join(d, "pid")
@@ -137,13 +159,22 @@ for seg in sorted(x for x in os.listdir(d) if x.startswith("seg")):
     k = 1000.0 / HZ / flips
     t0, t1 = stat_lines(os.path.join(S, "task0")), stat_lines(os.path.join(S, "task1"))
     s0, s1 = sched_lines(os.path.join(S, "sched0")), sched_lines(os.path.join(S, "sched1"))
-    cats, psys = {}, 0.0
+    cats, psys, pool_ms = {}, 0.0, []
     for tid, b in t1.items():
         a = t0.get(tid, dict(ut=0, st=0))
         ms = ((b["ut"] - a["ut"]) + (b["st"] - a["st"])) * k
         psys += (b["st"] - a["st"]) * k
         c = category(b["comm"], tid, main)
         cats[c] = cats.get(c, 0.0) + ms
+        if b["comm"] == "spupool":
+            pool_ms.append(ms)
+    # On the merged tree the MultiStream audio task is long-lived and keeps one spupool thread for itself (the
+    # x6smoke run: 12.6-16 ms/frame against <= 3.3 for every other pool or slot thread). Count that thread as
+    # "audio" when it is clearly apart from the rest.
+    pool_ms.sort(reverse=True)
+    if pool_ms and pool_ms[0] > 1.0 and (len(pool_ms) == 1 or pool_ms[0] > 3.0 * pool_ms[1]):
+        cats["spu"] -= pool_ms[0]
+        cats["audio"] = cats.get("audio", 0.0) + pool_ms[0]
     proc = sum(cats.values())
     mrq = (s1.get(main, (0, 0))[1] - s0.get(main, (0, 0))[1]) / 1e6 / flips if main in s1 else float("nan")
     cp0, cp1 = cpu_lines(os.path.join(S, "cpu0")), cpu_lines(os.path.join(S, "cpu1"))
@@ -192,24 +223,53 @@ for seg in sorted(x for x in os.listdir(d) if x.startswith("seg")):
         cats.get("rsx", 0), busy(range(0, 4)), busy(range(4, 8)), tpf, ovf, qmean, qmax, q16, ab, anz, zrun, dscan, c4, capchg,
         "  INVALID (%s)" % inval if inval else ""))
     m = re.match(r"seg(\d+)_m(\d+)_c([0-9a-fA-F]+)_x(\d)", seg)
-    if m and not inval and capchg != "CHG":
-        segs.append((int(m.group(1)), int(m.group(2)), m.group(3), int(m.group(4)), fps, proc, anz, ab))
+    if m and not inval:
+        segs.append((int(m.group(1)), int(m.group(2)), m.group(3), int(m.group(4)), fps, proc, anz, ab, capchg, c4))
 print("(ms CPU per frame; m.rqw = main run-queue wait ms/frame; t/f = SPU tasks/frame; ovf/f = slot valve per frame;\n"
       " qw = queue wait ms (mean, and the top histogram bucket = the segment max to 2x; qw16/f = waits >= 16 ms per frame); aud = audio port blocks/s, real time 187.5; dscan =\n"
       " direct-reclaim pages; c4MHz = mean cpu4 clock; cap CHG = the cpu4/7 cap changed inside the segment)")
 for mask in sorted(set(s[2] for s in segs)):
-    v = [s[7] for s in segs if s[2] == mask and s[7] == s[7]]
-    if v:
-        m = sum(v) / len(v)
-        print("audio invariant, mask %s: %.1f blocks/s averaged over %d valid segments = %.1f %% of 187.5 -> %s"
-              % (mask, m, len(v), 100.0 * m / 187.5, "ok" if m >= 0.98 * 187.5 else "FAIL (< 98 %)"))
-print("\nTime-term fits (INVALID and CHG segments left out):")
-for mask in sorted(set(s[2] for s in segs)):
-    for name, sel, fac in (("slots vs pool (exact)", lambda s: s[3] == 0, lambda s: 1 if s[1] > 0 else 0),
-                           ("approx vs exact (slots on)", lambda s: s[1] > 0, lambda s: s[3])):
-        rows = [s for s in segs if s[2] == mask and sel(s)]
+    # blocks WITH DATA (nz): the port consumes 187.5 blocks/s regardless and the firmware clears each one after
+    # use, so a block the game did not fill in time arrives empty (review R23; x6smoke: exact 61-83 %)
+    for xf in sorted(set(s[3] for s in segs if s[2] == mask)):
+        v = [s[6] for s in segs if s[2] == mask and s[3] == xf and s[6] == s[6]]
+        if v:
+            m = sum(v) / len(v)
+            print("audio invariant, mask %s, xfloat %d: %.1f blocks/s with data averaged over %d valid segments = %.1f %% "
+                  "of 187.5 -> %s (lowest segment %.1f)" % (mask, xf, m, len(v), 100.0 * m / 187.5,
+                                                         "ok" if m >= 0.98 * 187.5 else "FAIL (< 98 %)", min(v)))
+if freq:
+    cur = sum(f[1] for f in freq) / len(freq) / 1000.0
+    mx = sum(f[2] for f in freq) / len(freq) / 1000.0
+    print("cpu4 clock over the run (5-s samples, time-weighted): mean cur %.0f MHz, mean max %.0f MHz, max from %.0f to %.0f"
+          % (cur, mx, freq[0][2] / 1000.0, freq[-1][2] / 1000.0))
+configs = set((x[1], x[2], x[3]) for x in segs)
+if len(configs) == 1 and segs:
+    print("single-config run (%d valid segment(s)): CHG is information here, not a reason to drop (review R28.3)"
+          % len(segs))
+    for x in segs:
+        print("  seg %d: fps %.2f, process %.1f ms/frame, audio %.1f blocks/s, cpu4 %.0f MHz, cap %s"
+              % (x[0], x[4], x[5], x[7], x[9], x[8]))
+print("\nTime-term fits (INVALID left out; CHG segments dropped, then refitted with the cpu4 clock as a covariate):")
+comparisons = (
+    ("6 slots vs pool (exact)", lambda x: x[1] in (0, 6) and x[3] == 0, lambda x: 1 if x[1] == 6 else 0),
+    ("4 vs 6 slots (exact)", lambda x: x[1] in (4, 6) and x[3] == 0, lambda x: 1 if x[1] == 4 else 0),
+    ("approx vs exact (6 slots)", lambda x: x[1] == 6, lambda x: x[3]),
+)
+for mask in sorted(set(x[2] for x in segs)):
+    for name, sel, fac in comparisons:
+        rows = [x for x in segs if x[2] == mask and sel(x)]
+        if len(set(fac(x) for x in rows)) < 2:
+            continue
+        ok = [x for x in rows if x[8] != "CHG"]
+        print("mask %-4s %-26s %d segments, %d dropped for CHG" % (mask, name, len(rows), len(rows) - len(ok)))
         for label, idx in (("fps", 4), ("proc ms/frame", 5), ("audio blocks/s", 7), ("audio nz/s", 6)):
-            r = ols([(s[0], fac(s), s[idx]) for s in rows if s[idx] == s[idx]])
+            r = ols([(x[0], fac(x), x[idx]) for x in ok if x[idx] == x[idx]])
             if r:
-                print("mask %-4s %-27s %-14s effect %+7.2f (se %.2f, t %+.1f), drift %+.2f/segment, n=%d"
-                      % (mask, name, label, r[0], r[1], r[0] / r[1] if r[1] else float("nan"), r[2], r[3]))
+                print("   %-14s effect %+7.2f (se %.2f, t %+.1f), drift %+.2f/segment, n=%d"
+                      % (label, r[0], r[1], r[0] / r[1] if r[1] else float("nan"), r[2], r[3]))
+            if len(ok) < len(rows):
+                r = ols([(x[0], fac(x), x[9], x[idx]) for x in rows if x[idx] == x[idx] and x[9] == x[9]])
+                if r:
+                    print("   %-14s effect %+7.2f (se %.2f, t %+.1f), all segments with the clock covariate, n=%d"
+                          % (label, r[0], r[1], r[0] / r[1] if r[1] else float("nan"), r[3]))
