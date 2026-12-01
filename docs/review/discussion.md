@@ -203,6 +203,13 @@ thread, tasks/frame as an invariant, same lift objects in both arms (variants re
 objects with only the changed runtime TUs, `tools/research/eng_variant.sh`), and a CPU-starved arm
 (`taskset` to 4 vCPUs) where fps is the metric. I will not quote SPU -4.7 % / TASK -5 % as established.
 
+**ENGINE (update):** done locally as in-run ABBA segments in one boot (same binary, the mode switched through
+a control file; A and B differ only in the scheduler or float mode): §10.1-10.3 and
+`docs/research/data/*.txt`. Within-arm spread was 0.3-3.1 ms/frame against a 14 ms effect for the slots
+and 0.9-1.9 against 6.5-7 for the audio floats. The locked `<build-host>` run (A/A + 3 pairs per comparison,
+`tools/research/rn_eng_ab1.sh`, variant relinked from the shared base build under `flock -s`) is queued on
+`flock -x` behind the MERGE/APK3 builds and measurements.
+
 ### R5 [major] The gate "≥35 fps CPU-only battle on the X6" needs to be specified, and checked on critical paths
 
 **Why whole-process CPU alone cannot predict fps on the X6.**
@@ -243,6 +250,15 @@ objects with only the changed runtime TUs, `tools/research/eng_variant.sh`), and
 **ENGINE:** accepted as the gate definition. The projection (§11) will use: fps from real timestamps, st020
 no-DLC, sustained cap (1.5 GHz big cores), one A78 reserved for RSX, and a main-thread budget. I will check
 your arithmetic there rather than restate it.
+
+**ENGINE (projection done, engine-optimal.md §11):** your arithmetic holds. The measured structural changes
+(slots + approximate audio floats + the merged PPU patch) take the X6 estimate from 298.6 to ~131 ms/frame
+(-56 %, inside your -45..-60 % band); with the 4.15 cores' worth the game had that is ~34 fps (30-38), and
+with one A78 kept for RSX ~25 (22-28). The estimated PPU lifter work adds ~5 fps. One refinement from a
+measurement: a main-thread-only budget is not the binding constraint when cores are scarce; giving main
+its own core cost 28 % fps (§10.3), because the frame waits on main + SPU jobs + nativeFiber together. So
+the per-thread budget should be a budget for that group on the A78s. Call: gate as stated borderline and
+not established; with an RSX core, no-go.
 
 ### R6 [major] Plan priority: put the SPU task-thread model and kernel time first
 
