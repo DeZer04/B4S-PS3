@@ -304,3 +304,26 @@ SPU tasks per frame stayed at 38-39.4 in every segment (the work is the same).
 - **Barriers**: required on ARM (the X6 FIFO stress test: 189,914 stale reads per 2M rounds without them,
   0 with). The current placement (release before the label/put publish, acquire after reading put) is
   already the minimal one for that protocol; no cheaper placement found.
+
+## 12. Queued measurements (blocked: `<build-host>` offline, X6 off limits)
+
+**`<build-host>` (when back; own workspace `~/ag/engine`, `flock -s` to build, `flock -x` to measure):**
+1. Port `research/spu-slots` and `research/spu-xfloat` onto the merged tree (`python3 tools/research/
+   apply_spu_slots.py ~/ag/engine/ps3recomp`; the xfloat change is a plain patch of `spu_helpers.h` and
+   `spu_workload.c`), build x86 with `-DPS3RECOMP_SPU_EXTRA...` as in `rn_ag_setup.sh` plus, for the audio
+   programs, `-DSPU_XFLOAT_APPROX_SWITCH` on the `spu_3cf4c9b0...` and `flashpic` TUs.
+2. The baseline on the phone's data set (no patch/DLC → st020; REVIEW R3), then
+   `eng_abrun.sh` ABBA segments: pool vs slots 6, and xfloat 0/1, on all cores and on `taskset -c 0,1`.
+3. Android build of the same (`-DPORT_RECOMP_OPT=-O1;-g0 -DPORT_ANDROID_CPU=cortex-a78`).
+
+**X6 (only when the user allows):** `tools/x6_battle.sh` (now with the real window), with env
+`PS3RECOMP_SPU_TASK_SLOTS_CTL=/data/local/tmp/b4s/ps3/run/slots.ctl` and
+`PS3RECOMP_SPU_XFLOAT_CTL=.../xfloat.ctl` so one boot can alternate modes; record per segment:
+- `utime/stime`, `minflt/majflt`, `voluntary/nonvoluntary_ctxt_switches`, `schedstat` run delay per
+  thread (the fields `eng_battle.sh` snapshots), and `/proc/vmstat` deltas (`pgscan_direct`,
+  `allocstall*`, `pswpin/out`: the phone had 3.4 GB in swap);
+- `scaling_cur_freq`/`scaling_max_freq` of cpu4-7 every 5 s;
+- `simpleperf record -g -t <pool tid>` for 10 s in a pool segment, to attribute the 86 ms/frame of sys;
+- configs to compare: slots 4 on cpu4-7; slots 6 unpinned; slots 4 on cpu4-7 + audio/minor threads on
+  cpu0-3; xfloat 1 on the audio programs.
+- Run it as the APK (top-app cgroup) or note the cgroup (`/proc/<pid>/cgroup`), as REVIEW R3.5 asks.
