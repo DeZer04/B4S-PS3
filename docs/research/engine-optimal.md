@@ -633,13 +633,29 @@ static bionic, `-mcpu=cortex-a78`, plus a glibc aarch64 cross build of the slots
   filled block is 5.5-7.1 ms exact and 3.6-3.8 approximate; per block it is *lower* on 2 threads (4.6-5.1). So
   part of its time is waiting or spinning on a chain (the PPU producer `snddrv_ms_update_thread`, SPURS
   dispatch; the pool arm, with slower dispatch, fills fewer blocks than the slots arm). The pre-merge local
-  run (`ab_v2_1`, st018) filled 187.4 with idle cores; whether the host, the scene or the merged tree makes the
-  difference is not separated [open].
+  run (`ab_v2_1`, st018) filled 187.4 with idle cores. The control below shows it is the host and the stage, not
+  the merged tree.
 - **Approximate floats: fps −3.01 (se 0.55, t −5.5), process +2.8 ms/frame (se 1.4, t 2.0), audio thread −14 to −18 %.** The
   sign is explained by the fill: with ~33 more blocks/s actually produced, main (+0.9-1.1 ms/frame),
   nativeFiber (+0.7-0.8), the slot threads (+0.3-0.4 each) and `snddrv_ms_update_thread` (+0.6) do the audio
   work that exact mode skipped. On `<build-host>` the frame is main-bound, so that work costs fps. This is not a
   numeric problem: 0 non-finite, 0 clip, the RMS and peak in the same range.
+- **The control: it is not the merged tree** (REVIEW R33; `tools/research/rn_eng_ctl.sh`, `<build-host>` 11:57-12:23;
+  data `docs/research/data/ctl_exact_audio.txt`). Two boots ran the same route from the same fresh save, and both
+  reached **st019**. Exact floats only; 0 FIFO resync in either.
+
+  | binary | pool: fps / blocks with data | 6 slots: fps / blocks with data | audio thread, ms per filled block |
+  |---|---|---|---|
+  | pre-merge base + slots v2 + audio-stats (`b073ae27`) | 48.6-50.8 / 52-56 % | 53.6-54.9 / 59-62 % | 6.8-8.0 (0.77-0.79 s/s) |
+  | merged, x6smoke's x86 binary (`9853c327`) | 50.7-53.8 / 54-58 % | 57.0-57.5 / 63-68 % | 6.5-7.9 (0.79-0.82 s/s) |
+
+  - Both trees fall short by the same amount at the same stage. The merged tree is slightly better (fps +2-3,
+    fill +2-6 points), not worse.
+  - So the exact-mode shortfall comes from the host (`<build-host>`'s per-thread speed) and the stage's audio load,
+    which is heavier at st019 than at st016. It does not come from the merged tree.
+  - The pre-merge local run on the i5-13400 at st018 (`ab_v2_1`) filled every block.
+  - The audio thread runs at 0.77-0.82 s/s in every arm, so a serial chain (compute plus waiting on its
+    producer) sets the fill, not idle cores. The slots help a little because they shorten dispatch.
 - **For the X6:** the decision runs use approximate floats; an exact-mode segment in session 1 is expected to
   fill fewer blocks. If one serial chain cannot fill 187.5 blocks/s on a 16-thread x86 host in exact mode, it
   will not on the X6 either; approximate mode is the only candidate for the audio criterion there, and the
@@ -750,11 +766,9 @@ Done on `<build-host>`:
   - `eng_oldps3recomp.tar`: `3230b0f6…165134`;
   - `eng_x6build.tar`: `e16d2de8…c7a70f`.
 
-Queued on `<build-host>` (REVIEW R33), running since 2026-12-01 11:57 (`tools/research/rn_eng_ctl.sh`, results in
-`~/ag/engine/ctl_{pre,merged}`): an exact-audio control, two boots on the same route from the same fresh save.
-One boot is the pre-merge shared base relinked with slots v2 and audio-stats; the other is the merged x86
-binary of x6smoke. Each runs A/A pool, then 2 ABBA blocks of pool vs 6 slots, all exact. It separates "merged
-tree" from "host or stage" for the exact-mode audio shortfall.
+Done on `<build-host>`, 2026-12-01 11:57-12:23 (REVIEW R33): the exact-audio control (`tools/research/rn_eng_ctl.sh`;
+§10.7). Pre-merge and merged binaries fall short alike at the same stage (st019), so the shortfall is not the
+merged tree.
 
 Not done:
 - the st020 (no patch/DLC) baseline on `<build-host>` (REVIEW R3). It is not on the readiness list, and the X6
@@ -787,12 +801,24 @@ other attached phone.
 **Phone rules** (the coordinator's and REVIEW R24/R28/R31):
 - **The user leaves the phone awake, unlocked and on the home screen, and sets the screen timeout or
   stay-awake themselves. The agent never changes it:** no key, tap, wake, unlock or settings change, ever.
-- **The phone-state gate** (`x6_abhost.sh gate`, read-only) requires the phone to be awake
-  (`mWakefulness=Awake`), no keyguard, dream or AOD showing, and the default home launcher in front. It runs
-  before `push`, `tests` and `run`, on every cool-down pass, and every 30 s while a run is followed.
-  - If it fails, or a field cannot be read, the script stops. During a run it first stops `x6_abrun.sh` and
-    the game.
-  - The coordinator then asks the user. Nothing is done to the phone to make the gate pass.
+- **The phone-state gate** (`x6_abhost.sh gate`, read-only; REVIEW R31, R36) requires all of these:
+  - the phone is awake (`mWakefulness=Awake`);
+  - at least one real keyguard field is readable and none is true (`mKeyguardShowing`, `isKeyguardShowing`,
+    `mShowingLockscreen`, `mDreamingLockscreen`), and no AOD is showing. `mAodShowing` alone does not count;
+  - the focused window (`dumpsys window` `mCurrentFocus`) and the resumed activity both belong to the default
+    home launcher. The focused window catches the lock screen, the notification shade and dialogs.
+- **Where the gate runs.**
+  - On the PC: before `push`, `tests` and `run`, on every cool-down pass, and every 30 s while a run is
+    followed.
+  - On the phone: `x6_abrun.sh` runs the same checks every 10 s, in the route, the warm-up and inside every
+    segment. So the game also stops if adb drops or the PC sleeps.
+  - When the host's follow loop runs out, it stops the game too.
+- **When it fails**, or a field cannot be read, the run stops: `x6_abrun.sh` and the game, TERM then KILL.
+  The coordinator then asks the user. Nothing is done to the phone to make the gate pass.
+- **The phone is off limits until the coordinator says otherwise** (the user paused all phone tests on
+  2026-12-01), including the read-only `gate` call. The first `gate` on the real phone, before `push`,
+  must print `ok` with HyperOS's own field names. If it cannot parse them it refuses, and the field list
+  is adjusted, still read-only.
 - **Use only `x6_abhost.sh`.** `tools/x6_boot.sh` and `tools/x6pad.sh` (ARMSX3-era: `svc power`, `settings`,
   `input`, screencap) are never part of this session.
 - The B4S, B4S-PS3 and ARMSX3 apps are not running (`pidof`, checked by `check` and before every `run`).
@@ -806,7 +832,8 @@ other attached phone.
 **0. Check, push, unit tests.**
 ```
 cd F:/basara_work/B4S-PS3; S=<phone-serial>
-bash tools/x6_abhost.sh $S gate          # read-only: awake, unlocked, home in front; stop if not
+bash tools/x6_abhost.sh $S gate          # read-only; must print "ok: Awake, mKeyguardShowing=false ..., focus and
+                                         # front <home> = home" with HyperOS's field names before anything else
 bash tools/x6_abhost.sh $S check
 bash tools/x6_abhost.sh $S push          # md5 of the binary checked on the phone
 bash tools/x6_abhost.sh $S tests         # t_slots, t_xf on the phone: must print "all passed"

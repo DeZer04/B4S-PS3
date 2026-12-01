@@ -1,0 +1,28 @@
+# Exact-audio control (review R33) on <build-host>, 2026-12-01 11:57-12:23, tools/research/rn_eng_ctl.sh
+# two boots, same route from the same fresh save, both reached st019 (patch+DLC); exact floats only; 25-s segments
+# pre    = shared pre-merge base a16a78f4 relinked with slots v2 + audio-stats -> ctl b073ae27
+# merged = research/x6-build x86 9853c327 (x6smoke's binary)
+# CPU from schedstat run time; nz = audio blocks/s with data (real time 187.5); top thread = the audio (MultiStream) thread
+== ctl_pre
+seg01_m0_call_x0   fps 50.78 nz 102.8/s (54.8 %)  top thread MyGameRecomp    15.2 ms/f = 0.77 s/s, 7.51 ms/block; 2nd MyGameRecomp 9.5
+seg02_m0_call_x0   fps 50.38 nz 103.2/s (55.1 %)  top thread MyGameRecomp    15.4 ms/f = 0.78 s/s, 7.54 ms/block; 2nd MyGameRecomp 9.6
+seg03_m6_call_x0   fps 53.60 nz 110.1/s (58.7 %)  top thread MyGameRecomp    14.7 ms/f = 0.79 s/s, 7.18 ms/block; 2nd MyGameRecomp 9.7
+seg04_m0_call_x0   fps 50.21 nz 105.8/s (56.4 %)  top thread MyGameRecomp    15.5 ms/f = 0.78 s/s, 7.37 ms/block; 2nd MyGameRecomp 9.2
+seg05_m0_call_x0   fps 50.38 nz 105.8/s (56.4 %)  top thread MyGameRecomp    15.5 ms/f = 0.78 s/s, 7.38 ms/block; 2nd MyGameRecomp 9.3
+seg06_m6_call_x0   fps 54.61 nz 115.3/s (61.5 %)  top thread MyGameRecomp    14.4 ms/f = 0.79 s/s, 6.84 ms/block; 2nd MyGameRecomp 9.1
+seg07_m6_call_x0   fps 54.89 nz 115.3/s (61.5 %)  top thread MyGameRecomp    14.4 ms/f = 0.79 s/s, 6.85 ms/block; 2nd MyGameRecomp 9.1
+seg08_m0_call_x0   fps 48.58 nz  96.8/s (51.6 %)  top thread MyGameRecomp    16.0 ms/f = 0.78 s/s, 8.04 ms/block; 2nd MyGameRecomp 9.9
+seg09_m0_call_x0   fps 50.57 nz 102.0/s (54.4 %)  top thread MyGameRecomp    15.3 ms/f = 0.77 s/s, 7.60 ms/block; 2nd MyGameRecomp 9.5
+seg10_m6_call_x0   fps 54.49 nz 113.0/s (60.3 %)  top thread MyGameRecomp    14.4 ms/f = 0.79 s/s, 6.95 ms/block; 2nd MyGameRecomp 9.3
+== ctl_merged
+seg01_m0_call_x0   fps 53.84 nz 109.8/s (58.5 %)  top thread spupool         14.8 ms/f = 0.80 s/s, 7.27 ms/block; 2nd ppu_nativeFibe 8.2
+seg02_m0_call_x0   fps 52.47 nz 109.2/s (58.3 %)  top thread spupool         15.3 ms/f = 0.80 s/s, 7.36 ms/block; 2nd ppu_nativeFibe 8.5
+seg03_m6_call_x0   fps 57.02 nz 118.7/s (63.3 %)  top thread spupool         14.3 ms/f = 0.82 s/s, 6.89 ms/block; 2nd ppu_nativeFibe 8.6
+seg04_m0_call_x0   fps 50.94 nz 101.7/s (54.3 %)  top thread spupool         15.5 ms/f = 0.79 s/s, 7.75 ms/block; 2nd ppu_nativeFibe 8.4
+seg05_m0_call_x0   fps 51.75 nz 104.6/s (55.8 %)  top thread spupool         15.4 ms/f = 0.80 s/s, 7.63 ms/block; 2nd ppu_nativeFibe 8.3
+seg06_m6_call_x0   fps 56.98 nz 122.4/s (65.3 %)  top thread spupool         14.5 ms/f = 0.82 s/s, 6.73 ms/block; 2nd ppu_nativeFibe 8.4
+seg07_m6_call_x0   fps 57.09 nz 119.9/s (64.0 %)  top thread spupool         14.3 ms/f = 0.82 s/s, 6.83 ms/block; 2nd ppu_nativeFibe 8.4
+seg08_m0_call_x0   fps 50.65 nz 100.6/s (53.7 %)  top thread spupool         15.6 ms/f = 0.79 s/s, 7.87 ms/block; 2nd ppu_nativeFibe 8.5
+seg09_m0_call_x0   fps 51.25 nz 104.0/s (55.5 %)  top thread spupool         15.6 ms/f = 0.80 s/s, 7.67 ms/block; 2nd ppu_nativeFibe 8.4
+seg10_m6_call_x0   fps 57.53 nz 127.0/s (67.7 %)  top thread spupool         14.3 ms/f = 0.82 s/s, 6.46 ms/block; 2nd ppu_nativeFibe 8.0
+FIFO resync: pre 0, merged 0

@@ -15,7 +15,8 @@
 # segment had a FIFO resync or < 50 % of the previous segment's flips. Run-wide: pid, freq.txt (every 5 s),
 # cgroup.txt, meminfo0/1.txt, audio_stats.txt, run.log. Analyse on the PC: tools/x6_abreport.py OUT_DIR.
 # Aborts: free space < 250 MB on /data, cpu4-7 not allowed for the game or a slot worker, two segments in a row
-# without flips, MemAvailable < X6_MEM_MIN_KB (512000) or battery temp > X6_BAT_MAX (450 = 45.0 C), checked every
+# without flips, the phone asleep, locked or in use (the gate's checks, every 10 s: review R36),
+# MemAvailable < X6_MEM_MIN_KB (512000) or battery temp > X6_BAT_MAX (450 = 45.0 C), checked every
 # second on the route, every 10 s in the warm-up and around every segment (review R28.2). freq.txt also logs the
 # battery and two CPU thermal zones (types in thermal_zones.txt). taskset -a runs whenever the mask or the slot
 # mask changes, so no segment inherits the previous one's worker pinning (R28.7); the slot workers are re-pinned
@@ -48,6 +49,36 @@ strays() {   # slot workers whose Cpus_allowed_list is not $1 (review R32): prin
   for t in /proc/$G/task/*; do case "$(cat $t/comm 2>/dev/null)" in spuslot*)
     a=$(grep Cpus_allowed_list $t/status 2>/dev/null | cut -f2); [ -z "$a" ] || [ "$a" = "$1" ] || echo "${t##*/}:$a";; esac; done
 }
+# The phone-state check of x6_abhost.sh's gate, run here on the phone every 10 s (review R36), so the game stops
+# even when adb drops or the PC sleeps. Read-only (dumpsys, cmd package resolve-activity). X6_STATE_CMD and
+# X6_HOME_PKG replace the two commands in the dry run.
+statecmd() {
+  if [ -n "$X6_STATE_CMD" ]; then sh -c "$X6_STATE_CMD"; return; fi
+  dumpsys power | grep -m 1 "mWakefulness="
+  dumpsys window | grep -E "mCurrentFocus=|mDreamingLockscreen=|isKeyguardShowing=|mShowingLockscreen=|mKeyguardShowing="
+  dumpsys activity activities | grep -E "mKeyguardShowing=|mAodShowing=|topResumedActivity|mResumedActivity|ResumedActivity:"
+}
+homepkg() {
+  if [ -n "$X6_HOME_PKG" ]; then echo $X6_HOME_PKG; return; fi
+  cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME | tail -n 1 | grep -E "^[A-Za-z0-9_.]+/" | cut -d/ -f1
+}
+phonebad() {   # prints the reason and returns 0 when the phone is asleep, locked or in use, or unreadable
+  g=$(statecmd 2>/dev/null)
+  wake=$(echo "$g" | grep -o -m 1 "mWakefulness=[A-Za-z]*" | cut -d= -f2)
+  kg=$(echo "$g" | grep -o -E "(mDreamingLockscreen|isKeyguardShowing|mShowingLockscreen|mKeyguardShowing)=(true|false)" | sort -u)
+  aod=$(echo "$g" | grep -o -E "mAodShowing=(true|false)" | sort -u)
+  focusraw=$(echo "$g" | grep -m 1 -o "mCurrentFocus=.*")
+  focus=$(echo "$focusraw" | grep -o -E "[A-Za-z0-9_.]+/[A-Za-z0-9_.\$]+" | head -n 1)
+  top=$(echo "$g" | grep -E "topResumedActivity|mResumedActivity|ResumedActivity:" | head -n 1 | grep -o -E "[A-Za-z0-9_.]+/[A-Za-z0-9_.\$]+" | head -n 1)
+  [ -n "$wake" ] || { echo "phone state: cannot read the wakefulness"; return 0; }
+  [ "$wake" = Awake ] || { echo "phone state: not awake ($wake)"; return 0; }
+  [ -n "$kg" ] || { echo "phone state: cannot read a keyguard field"; return 0; }
+  echo "$kg $aod" | grep -q "=true" && { echo "phone state: keyguard, dream or AOD showing"; return 0; }
+  [ -n "$focus" ] || { echo "phone state: the focused window is not an app window (${focusraw:-unreadable})"; return 0; }
+  [ "${focus%%/*}" = "$HOMEPKG" ] || { echo "phone state: $focus has the focus, not the home launcher $HOMEPKG"; return 0; }
+  [ "${top%%/*}" = "$HOMEPKG" ] || { echo "phone state: ${top:-unreadable} is in front, not the home launcher $HOMEPKG"; return 0; }
+  return 1
+}
 unsafe() {   # prints the reason and returns 0 when the phone must not go on (review R28.2)
   ma=$(grep MemAvailable /proc/meminfo | tr -s ' ' | cut -d' ' -f2); bt=$(cat $BATF 2>/dev/null); bt=${bt:-0}
   [ "${ma:-0}" -lt ${X6_MEM_MIN_KB:-512000} ] && { echo "MemAvailable ${ma} kB < ${X6_MEM_MIN_KB:-512000}"; return 0; }
@@ -58,6 +89,8 @@ self_cpus=$(grep Cpus_allowed_list /proc/self/status | cut -f2)
 bigok "$self_cpus" || { echo "abort: this shell may not use cpu4-7 (Cpus_allowed_list $self_cpus): wrong cgroup"; exit 1; }
 lowspace && { echo "abort: less than 250 MB free on /data"; exit 1; }
 why=$(unsafe) && { echo "abort before launch: $why"; exit 1; }
+HOMEPKG=$(homepkg); [ -n "$HOMEPKG" ] || { echo "abort before launch: cannot resolve the home launcher"; exit 1; }
+why=$(phonebad) && { echo "abort before launch: $why"; exit 1; }
 cd $R
 if [ -n "$X6_DRYRUN_PID" ]; then G=$X6_DRYRUN_PID; else ${X6_BIN:-$P/MyGameRecomp} $P/EBOOT.elf > $R/run.log 2>&1 & G=$!; fi
 T0=$(date +%s); echo "pid=$G t0=$T0 seg=$SEG warmup=$WARM segs=$SEGS"
@@ -102,13 +135,14 @@ set_phase() {
   esac
   LASTKEY=""; echo "t=$(( $(date +%s) - T0 )) phase $1 (wait for $MS)"
 }
-PH=0; set_phase 0; last=0; TB=0; INB=0
+PH=0; set_phase 0; last=0; TB=0; INB=0; lastps=0
 while :; do
   now=$(( $(date +%s) - T0 ))
   kill -0 $G 2>/dev/null || { echo "t=$now game exited"; break; }
   [ $now -gt ${TMAX:-2400} ] && { echo "t=$now timeout in phase $PH"; break; }
   lowspace && { echo "t=$now free space < 250 MB: abort"; break; }
   why=$(unsafe) && { echo "t=$now abort: $why"; break; }
+  if [ $((now - lastps)) -ge 10 ]; then lastps=$now; why=$(phonebad) && { echo "t=$now abort: $why"; break; }; fi
   if seen "$MS" || { [ $PH = 8 ] && seen "sound/voice/v3_h_0"; }; then
     echo "t=$now milestone $MS"
     [ $PH = 8 ] && { TB=$now; INB=1; break; }
@@ -128,6 +162,7 @@ if [ $INB = 1 ]; then
   while [ $w -lt $WARM ]; do
     st=$((WARM - w)); [ $st -gt 10 ] && st=10; sleep $st; w=$((w + st))
     why=$(unsafe) && { echo "abort in the warm-up: $why"; ok=0; break; }
+    why=$(phonebad) && { echo "abort in the warm-up: $why"; ok=0; break; }
   done
   [ $ok = 1 ] || SEGS=""
   i=0; curmask=""; curslot="-"; zero=0
@@ -138,6 +173,7 @@ if [ $INB = 1 ]; then
     D=$OUT/$(printf "seg%02d_m%s_c%s_x%s" $i $mode $mask $xf); mkdir -p $D
     lowspace && { echo "free space < 250 MB: abort before segment $i"; break; }
     why=$(unsafe) && { echo "abort before segment $i: $why"; break; }
+    why=$(phonebad) && { echo "abort before segment $i: $why"; break; }
     echo $mode > $CTL; echo $xf > $XCTL
     if [ "$mask" != "$curmask" ] || [ "$slotmask" != "$curslot" ]; then
       taskset -a -p $mask $G > /dev/null 2>&1 || echo "taskset failed: $mask"; curmask=$mask; curslot=$slotmask
@@ -157,13 +193,19 @@ if [ $INB = 1 ]; then
     exp=""; stray=""
     if [ -n "$slotmask" ]; then exp=$(masklist $slotmask); repin $slotmask; fi
     snap $D 0
-    sleep $SEG
+    w=0; psbad=""   # the segment in 10-s steps with the phone-state check between them (review R36)
+    while [ $w -lt $SEG ]; do
+      st=$((SEG - w)); [ $st -gt 10 ] && st=10; sleep $st; w=$((w + st))
+      psbad=$(phonebad) && break
+      psbad=""
+    done
     [ -n "$exp" ] && stray=$(strays "$exp" | tr '\n' ' ')
     snap $D 1
     c0=$(grep -o "c0=[0-9]*" $D/info | cut -d= -f2); c1=$(grep -o "c1=[0-9]*" $D/info | cut -d= -f2)
     r0=$(grep -o "r0=[0-9]*" $D/info | cut -d= -f2); r1=$(grep -o "r1=[0-9]*" $D/info | cut -d= -f2)
     fl=$((c1 - c0))
-    if [ -n "$stray" ]; then echo "slot worker(s) outside $exp: $stray" > $D/INVALID
+    if [ -n "$psbad" ]; then echo "$psbad" > $D/INVALID
+    elif [ -n "$stray" ]; then echo "slot worker(s) outside $exp: $stray" > $D/INVALID
     elif [ $((r1 - r0)) -gt 0 ]; then echo "FIFO resync x$((r1 - r0))" > $D/INVALID
     elif [ $fl -eq 0 ]; then echo "no flips" > $D/INVALID
     else
@@ -174,6 +216,7 @@ if [ $INB = 1 ]; then
     [ $fl -eq 0 ] && zero=$((zero + 1)) || zero=0
     [ $zero -ge 2 ] && { echo "two segments without flips: the game is wedged, abort"; break; }
     [ -f $D/INVALID ] || echo $fl > $OUT/.flips_${mode}_$mask
+    [ -n "$psbad" ] && { echo "abort in segment $i: $psbad"; break; }
     why=$(unsafe) && { echo "abort after segment $i: $why"; break; }
     echo "segment $i done: $(tr '\n' ' ' < $D/info)"
   done

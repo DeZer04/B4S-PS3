@@ -10,12 +10,14 @@
 #   x6_abhost.sh SERIAL clean                         remove the binary, the tests, the scripts and the run dir
 #   x6_abhost.sh SERIAL gate                          only the phone-state gate below (read-only)
 #
-# The phone-state gate (review R31), read-only: the phone is awake (dumpsys power mWakefulness=Awake), no keyguard
-# or dream is showing (every keyguard field found in dumpsys window / activity is false, and at least one is
-# found), and the resumed activity belongs to the default home launcher (cmd package resolve-activity HOME). It
-# runs before push, tests and run, on every pass of the cool-down loop and every 30 s while a run is followed.
-# When it fails, or the state cannot be parsed, the script stops (during a run it first stops x6_abrun.sh and
-# the game: TERM, then KILL) and leaves the rest to the user. It never sends a key, a tap, a wake, an unlock, a
+# The phone-state gate (review R31, R36), read-only: the phone is awake (dumpsys power mWakefulness=Awake), no
+# keyguard, dream or AOD is showing (every such field found is false, and at least one real keyguard field is
+# found: mAodShowing alone does not count), the focused window (dumpsys window mCurrentFocus) and the resumed
+# activity both belong to the default home launcher (cmd package resolve-activity HOME). It runs before push,
+# tests and run, on every pass of the cool-down loop and every 30 s while a run is followed. When it fails, or the
+# state cannot be parsed, the script stops (during a run it first stops x6_abrun.sh and the game: TERM, then
+# KILL) and leaves the rest to the user. x6_abrun.sh runs the same checks on the phone every 10 s, so the game
+# also stops when adb drops or the PC sleeps; the game is also stopped when the follow loop runs out. It never sends a key, a tap, a wake, an unlock, a
 # settings change or a screencap, and x6_boot.sh / x6pad.sh are never part of this session.
 #
 # run: PHONE_ENV="X6_BIN=... PS3RECOMP_SPU_TASK_CPUS=4-7 SLOT_MASK=f0" is passed to x6_abrun.sh. Before starting
@@ -41,19 +43,26 @@ state() {
 }
 val() { echo "$1" | tr ' ' '\n' | grep "^$2=" | cut -d= -f2; }
 gate() {   # read-only phone-state gate; prints "ok ..." and returns 0, or prints the reason and returns 1
-  g=$(sh_ 'dumpsys power | grep -m 1 "mWakefulness="; dumpsys window | grep -E "mDreamingLockscreen=|isKeyguardShowing=|mShowingLockscreen=|mKeyguardShowing=|KeyguardShowing="; dumpsys activity activities | grep -E "mKeyguardShowing=|mAodShowing=|topResumedActivity|mResumedActivity|ResumedActivity:"; echo "HOME $(cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME | tail -n 1)"')
+  g=$(sh_ 'dumpsys power | grep -m 1 "mWakefulness="; dumpsys window | grep -E "mCurrentFocus=|mDreamingLockscreen=|isKeyguardShowing=|mShowingLockscreen=|mKeyguardShowing="; dumpsys activity activities | grep -E "mKeyguardShowing=|mAodShowing=|topResumedActivity|mResumedActivity|ResumedActivity:"; echo "HOME $(cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME | tail -n 1)"')
   wake=$(echo "$g" | grep -o -m 1 "mWakefulness=[A-Za-z]*" | cut -d= -f2)
-  kg=$(echo "$g" | grep -o -E "(mDreamingLockscreen|isKeyguardShowing|mShowingLockscreen|mKeyguardShowing|KeyguardShowing|mAodShowing)=(true|false)" | sort -u)
+  # a real keyguard field is required; mAodShowing alone does not count (review R36)
+  kg=$(echo "$g" | grep -o -E "(mDreamingLockscreen|isKeyguardShowing|mShowingLockscreen|mKeyguardShowing)=(true|false)" | sort -u)
+  aod=$(echo "$g" | grep -o -E "mAodShowing=(true|false)" | sort -u)
+  focusraw=$(echo "$g" | grep -m 1 -o "mCurrentFocus=.*")
+  focus=$(echo "$focusraw" | grep -o -E "[A-Za-z0-9_.]+/[A-Za-z0-9_.\$]+" | head -n 1)
   top=$(echo "$g" | grep -E "topResumedActivity|mResumedActivity|ResumedActivity:" | head -n 1 | grep -o -E "[A-Za-z0-9_.]+/[A-Za-z0-9_.\$]+" | head -n 1)
   home=$(echo "$g" | grep "^HOME " | cut -d' ' -f2 | grep -E "^[A-Za-z0-9_.]+/")
   [ -n "$wake" ] || { echo "gate: cannot read the wakefulness (dumpsys power)"; return 1; }
   [ "$wake" = Awake ] || { echo "gate: the phone is not awake ($wake)"; return 1; }
-  [ -n "$kg" ] || { echo "gate: cannot read the keyguard state"; return 1; }
-  echo "$kg" | grep -q "=true" && { echo "gate: keyguard, dream or AOD showing ($(echo $kg))"; return 1; }
-  [ -n "$top" ] || { echo "gate: cannot read the resumed activity"; return 1; }
+  [ -n "$kg" ] || { echo "gate: cannot read a keyguard field (mAodShowing alone does not count)"; return 1; }
+  echo "$kg $aod" | grep -q "=true" && { echo "gate: keyguard, dream or AOD showing ($(echo $kg $aod))"; return 1; }
   [ -n "$home" ] || { echo "gate: cannot resolve the home launcher"; return 1; }
+  [ -n "$focusraw" ] || { echo "gate: cannot read mCurrentFocus (dumpsys window)"; return 1; }
+  [ -n "$focus" ] || { echo "gate: the focused window is not an app window ($focusraw): lock screen, shade or dialog"; return 1; }
+  [ "${focus%%/*}" = "${home%%/*}" ] || { echo "gate: $focus has the focus, not the home launcher ${home%%/*}: the phone is in use"; return 1; }
+  [ -n "$top" ] || { echo "gate: cannot read the resumed activity"; return 1; }
   [ "${top%%/*}" = "${home%%/*}" ] || { echo "gate: $top is in front, not the home launcher ${home%%/*}: the phone is in use"; return 1; }
-  echo "ok: $wake, $(echo $kg), front ${top%%/*} = home"
+  echo "ok: $wake, $(echo $kg $aod), focus and front ${home%%/*} = home"
 }
 needgate() { r=$(gate) || { echo "stop: $r (nothing was sent to the phone; ask the user)"; exit 1; }; echo "$r"; }
 
@@ -111,7 +120,10 @@ run)
     [ $n -gt $seen ] && { echo "$o" | grep -E "phase|milestone|exited|timeout|abort|battle at|segment|game gone|done" | tail -n $((n - seen)) | sed "s/^/$(date +%H:%M) /"; seen=$n; }
     echo "$o" | grep -q "^done" && break
   done
-  echo "$o" | grep -q "^done" || echo "$(date +%H:%M) no 'done' after ${RUN_MAX_MIN:-90} min: pulling what is there"
+  if ! echo "$o" | grep -q "^done" && [ ! -f $OUT/STOPPED ]; then
+    echo "$(date +%H:%M) no 'done' after ${RUN_MAX_MIN:-90} min: stopping the game, pulling what is there"
+    stopgame; echo "follow loop expired" > $OUT/STOPPED
+  fi
   sh_ "dumpsys thermalservice" > $OUT/thermal_after.txt; sh_ "dumpsys battery" > $OUT/battery_after.txt
   sh_ "logcat -d -b main,system -T '$T0'" > $OUT/logcat.txt
   state > $OUT/host_state1.txt

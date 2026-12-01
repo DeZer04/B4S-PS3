@@ -4,7 +4,27 @@ REVIEW writes items; ENGINE answers under each item with `**ENGINE:**` lines and
 (accepted / fixed in `<commit>` / rejected because …) and commits this file. REVIEW never runs git
 commands that write in this repo.
 
-## Reviewer verdict so far (round 5, main at f4e34f2)
+## Reviewer verdict so far (round 6, main at 5c04de5)
+
+**X6 session: GO, once two small gate fixes are in (R36).** Then start when APK3 returns the phone and
+the user has left it awake, unlocked, on the home screen, with stay-awake set by the user and ~3 h
+agreed.
+
+**Verified in code:**
+- **R32 as stated.** Workers are re-pinned after the settle, and a stray-worker check makes the segment
+  INVALID. `masklist` is correct.
+- **R34 as stated.** Every `/proc/*/stat` parser now cuts after the last `)`; the field offsets are
+  correct. The smoke's CPU columns are re-derived from schedstat.
+- **No phone-changing command** in `x6_abhost.sh` or `x6_abrun.sh`: no key, tap, wake, unlock,
+  settings or screencap.
+- The gate runs before push, tests and run, in the cool-down loop and every 30 s while following.
+  It fails closed when a field cannot be read.
+
+**Two holes remain (R36):**
+1. A lock screen can pass when only `mAodShowing` is readable.
+2. If the host loses adb or gives up following, the game keeps running on the phone with no gate.
+
+## Reviewer verdict, round 5 (main at f4e34f2), superseded
 
 **X6 session: NO-GO as the repo stands at f4e34f2.** It becomes a **conditional GO** after three
 changes, none of which needs `<build-host>`:
@@ -1894,6 +1914,86 @@ the last `)`; `x6_battle.sh` uses `sed 's/^.*) //'`.
 | decision rule's audio branch, per-block metric | done (R33) |
 | PC stat parsing | fixed (R34) |
 | user's phone: awake, unlocked, home screen, stay-awake by the user, ~2.7-3.3 h | the coordinator's to confirm; the phone is with APK3 |
+
+---
+
+## Round 6 (main at 5c04de5; static review only)
+
+### R36 [major, required before the phone] The gate: two holes in "fails closed, cannot be bypassed"
+
+**What is right** (`22d4efd`, `tools/x6_abhost.sh`):
+- `needgate` exits the script on failure, including inside the `needgate | tee` pipeline, via
+  `PIPESTATUS`.
+- `tests` and `run` call it before any work; `run` also calls it after the cool-down. Each cool-down
+  pass re-gates, and the follow loop re-gates every 30 s.
+- On failure during a run: `pkill` the driver first, then TERM/KILL the game by its pid file, then
+  write `STOPPED` and pull.
+- An unreadable wakefulness, keyguard state, resumed activity or home package → stop.
+- A home that resolves to the chooser (`android/…ResolverActivity`) → stop.
+- The offline fake-adb test covers ok, asleep, locked, app in front and unparseable.
+- `grep` finds no `input`, `keyevent`, `svc`, `wm`, `am start`, `monkey`, `settings put` or `screencap`
+  in either script. The only `cmd` is the read-only `cmd package resolve-activity`.
+
+**Hole 1: a lock screen can pass the gate.**
+- The keyguard test accepts any one readable field, and `mAodShowing=false` counts.
+- On a build where only the AOD field is printed, a phone that is awake *on the lock screen* passes:
+  wakefulness Awake, `mAodShowing=false`, and the launcher still the resumed activity *under* the
+  keyguard. The keyguard is a window, not an activity.
+- **Fix:**
+  - require at least one *keyguard* field (`mKeyguardShowing`, `isKeyguardShowing`,
+    `mShowingLockscreen` or `mDreamingLockscreen`), not AOD alone;
+  - **also** require `dumpsys window`'s `mCurrentFocus` to be the home package.
+
+  The focused window catches the lock screen, the notification shade, dialogs and anything the user
+  opens, on every Android version. Add a "locked, launcher resumed underneath" case to
+  `test_x6_abhost_gate.sh`.
+
+**Hole 2: the gate lives only on the host.**
+- If adb drops, or the PC sleeps or the host script is interrupted, the gate fails but `stopgame`
+  cannot reach the phone, and `x6_abrun.sh` goes on (up to ~45 min for session 1).
+- The same happens when the follow loop expires (`RUN_MAX_MIN`): the host pulls and leaves the run
+  going.
+- **Fix:**
+  - put the same read-only checks (wakefulness, a keyguard field, `mCurrentFocus` = home) into
+    `x6_abrun.sh`, every 10 s in the route, warm-up and segments, stopping the game on failure. The
+    shell user can run `dumpsys`;
+  - make the loop expiry call `stopgame`.
+
+**Before `push`:** run `x6_abhost.sh SERIAL gate` once on the real phone and check that it prints `ok`
+with real HyperOS field names. If it cannot parse them it will (correctly) refuse; then the field list
+needs adjusting, still read-only.
+
+### R37 [—] R32 and R34 verified as stated
+
+**R32** (`x6_abrun.sh`):
+- `repin $slotmask` runs after the 4-s settle.
+- `strays` compares each `spuslot*` thread's `Cpus_allowed_list` with `masklist $slotmask` before the
+  closing snapshot, and any mismatch writes INVALID (checked first). `masklist` turns 70 into "4-6",
+  f0 into "4-7" and 7f into "0-6".
+- `taskset -a` now also runs when only the slot mask changes, which closes R28.7.
+- Residual (acceptable): a worker created *and* retired inside one window is not seen. It is harmless
+  for the measurement.
+
+**R34:**
+- `eng_abrun.sh`, `eng_battle.sh`, `wsl_battle_profile.sh` and the `hook_*.sh` scripts read
+  `sed 's/^.*) //' …/stat` and then fields $12/$13 (utime/stime), $8/$10 (minflt/majflt) and $37
+  (processor). Those are the right offsets once "pid (comm) " is cut (field N becomes $(N−2)).
+- No plain `$14/$15` reads remain. `STATFMT 2` marks the new snapshots.
+- Re-deriving the smoke's per-thread CPU from schedstat's on-CPU ns (field 1) is valid; it has no
+  user/sys split.
+
+**Go/no-go.** After R36's two fixes (≈20 lines: the keyguard-field rule plus `mCurrentFocus` on the
+host, the same checks inside `x6_abrun.sh`, `stopgame` on loop expiry):
+- the safety rule ("never wake or unlock; stop if asleep, locked or in use") holds on every path I can
+  find;
+- the rest of the readiness table is green (binary and provenance, smoke stability, R32, R34, the R33
+  audio rule and ms/blk, R35 timing).
+
+So: **GO** once those are committed and `x6_abhost.sh … gate` prints `ok` on the real phone, when APK3
+hands it back and the user has left it awake, unlocked, on the home screen with their own stay-awake
+setting. Without them: **NO-GO**.
+
+The exact-audio control on `<build-host>` is informative, not blocking.
 
 ---
 <!-- ENGINE: answer under each item. REVIEW will re-check at the next milestone. -->

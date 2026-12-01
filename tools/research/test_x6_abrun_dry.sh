@@ -2,10 +2,19 @@
 # Dry run of tools/x6_abrun.sh under mksh (apt install mksh) with a fake game: checks the pid file, the cpuset
 # abort (a 0x3 mask), an in-segment FIFO resync (INVALID), no flips (INVALID) and the wedge abort, and feeds the
 # report fake slots stats and audio lines (t/f, queue wait columns, the audio invariant), and the MemAvailable and
-# battery-temperature aborts. Linux only.
+# battery-temperature aborts, and the phone-state check (locked before launch and during a run). Linux only.
 # Dry run of tools/x6_abrun.sh under mksh on Linux: a fake game (a loop writing a log) instead of the port.
 command -v mksh >/dev/null || { echo "no mksh"; exit 1; }
 T=/tmp/x6dry; rm -rf $T; mkdir -p $T/run
+# the phone-state check (review R36) reads a fake state file here instead of dumpsys
+printf '  mWakefulness=Awake
+    mKeyguardShowing=false
+    mAodShowing=false
+  mCurrentFocus=Window{5e6f u0 com.miui.home/com.miui.home.launcher.Launcher}
+  topResumedActivity=ActivityRecord{3c4d u0 com.miui.home/.launcher.Launcher t2}
+' > $T/state_ok
+sed 's/mKeyguardShowing=false/mKeyguardShowing=true/' $T/state_ok > $T/state_locked
+cp $T/state_ok $T/state; export X6_STATE_CMD="cat $T/state" X6_HOME_PKG=com.miui.home
 L=$T/run/run.log; : > $L
 ( for m in op_01.pam cs-bg_00.pam evp038_20.pam system_019_ID_HQ.arc system_020_ID_HQ.arc m018.arc rom/em/ar_cmn.arc sound/voice/v4_h_0; do echo "open $m" >> $L; done
   n=0; start=$(date +%s)
@@ -44,3 +53,8 @@ sleep 1
 sed -n '/^masklist() {/,/^}/p; /^repin() {/p; /^strays() {/,/^}/p' /mnt/f/basara_work/B4S-PS3/tools/x6_abrun.sh > $T/fn.sh
 mksh -c ". $T/fn.sh; G=$PY; e=\$(masklist 70); s=\$(strays \$e); echo \"before repin: \${s:-none} (expect one stray)\"; repin 70; s=\$(strays \$e); echo \"after repin: \${s:-none} (expect none)\""
 kill $PY 2>/dev/null
+# R36: the phone locks during a run -> the run stops by itself (no host involved)
+cp $T/state_ok $T/state; ( sleep 8; cp $T/state_locked $T/state ) &
+X6_DATA=/tmp X6_P=$T X6_DRYRUN_PID=$$ GAP=1 timeout 120 mksh /mnt/f/basara_work/B4S-PS3/tools/x6_abrun.sh lock 12 "0:ff:0 6:ff:0 0:ff:0 6:ff:0" 2 2>&1 | grep -E "phone state|abort" || echo "FAIL: no phone-state stop"
+cp $T/state_locked $T/state
+X6_DATA=/tmp X6_P=$T X6_DRYRUN_PID=$$ mksh /mnt/f/basara_work/B4S-PS3/tools/x6_abrun.sh lock0 4 "0:ff:0" 2 2>&1 | grep -E "abort" || echo "FAIL: no phone-state abort before launch"
