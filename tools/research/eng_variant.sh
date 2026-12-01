@@ -4,13 +4,13 @@
 #   eng_variant.sh NAME PATCH     PATCH: a unified diff against the runtime tree (paths a/<rel> b/<rel>, -p1)
 # EXTRA_TUS=<regex> EXTRA_DEFS="-D..." also rebuild the build's other TUs whose source path matches (e.g. the
 # lifted SPU programs in generated_spu/, spujobs/, flashpic/) against the variant's headers, with EXTRA_DEFS.
-# Result: ~/eng/var/NAME/MyGameRecomp. Only .c/.cpp files and headers that no lifted chunk includes may change
+# Result: $ENG_HOME/var/NAME/MyGameRecomp (ENG_HOME default ~/eng; ENG_B4S, ENG_ORIG, ENG_BUILD: the base tree). Only .c/.cpp files and headers that no lifted chunk includes may change
 # (a header change recompiles the runtime TUs that include it; the lift itself is reused as built).
 set -e
-N=$1; P=$2; E=$HOME/eng; B=$HOME/b4s; ORIG=$B/ps3recomp; BD=$B/build-linux
+N=$1; P=$2; E=${ENG_HOME:-$HOME/eng}; B=${ENG_B4S:-$HOME/b4s}; ORIG=${ENG_ORIG:-$B/ps3recomp}; BD=${ENG_BUILD:-$B/build-linux}
 V=$E/var/$N; rm -rf $V; mkdir -p $V/obj
-cp -a $E/src $V/src
-( cd $V/src && patch -p1 --no-backup-if-mismatch < "$P" )
+if [ -d "$P" ]; then cp -a "$P" $V/src          # PATCH may also be a ready variant source tree
+else cp -a $E/src $V/src; ( cd $V/src && patch -p1 --no-backup-if-mismatch < "$P" ); fi
 CMDS=$E/build_cmds.txt
 changed=$(cd $V/src && diff -rq $ORIG . | awk '/^Files/{print $2}' | sed "s#^$ORIG/##")
 echo "changed: $changed"

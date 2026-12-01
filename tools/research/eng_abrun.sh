@@ -9,19 +9,20 @@
 # Each segment: switch, settle 4 s, snapshot, SEG_SECONDS, snapshot. Output /mnt/f/basara_work/eng_runs/TAG/segNN_*/
 # with the same files eng_report.py reads, plus tasks.txt (the pool's task counter at both ends).
 # PERF_SEG=<n> (env of this script) samples segment n with perf (user-space cpu-clock, all threads).
+# Other hosts: ENG_HOME (default ~/eng), ENG_OUT, ENG_DISC, ENG_FLASH, ENG_EBOOT.
 TAG=$1; BIN=$2; SEG=$3; SEGS=$4; shift 4
-E=$HOME/eng; R=$E/run; PADF=$R/pad.txt; CTL=$R/slots.ctl; XCTL=$R/xfloat.ctl; OUT=/mnt/f/basara_work/eng_runs/$TAG
+E=${ENG_HOME:-$HOME/eng}; R=$E/run; PADF=$R/pad.txt; CTL=$R/slots.ctl; XCTL=$R/xfloat.ctl; OUT=${ENG_OUT:-/mnt/f/basara_work/eng_runs}/$TAG
 TOOLS=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p $OUT
 MENU=$(cat $TOOLS/pad_to_battle_st018.txt | tr ',' '\n' | awk -F: '$1<=300' | paste -sd,)
 : > $PADF; echo 0 > $CTL; echo 0 > $XCTL
-export PS3_VFS_ROOT=/mnt/f/basara_work/ps3/disc/BLJM61248 PS3_DEV_FLASH=/mnt/f/basara_work/ps3/rpcs3/dev_flash
+export PS3_VFS_ROOT=${ENG_DISC:-/mnt/f/basara_work/ps3/disc/BLJM61248} PS3_DEV_FLASH=${ENG_FLASH:-/mnt/f/basara_work/ps3/rpcs3/dev_flash}
 export PS3_HDD0_ROOT=$R/hdd0 PS3_HDD1_ROOT=$R/hdd1 PS3_TITLE=BLJM61248
 export PAD_ALWAYS_CHANGE=1 PAD_SCRIPT="$MENU" PAD_FILE=$PADF PS3_RSX_NULL_NODRAW=1 PS3_VERBOSE=0 PS3RECOMP_SPU_TASK_POOL=1
 export PS3RECOMP_SPU_TASK_SLOTS_CTL=$CTL PS3RECOMP_SPU_XFLOAT_CTL=$XCTL
 for kv in "$@"; do export "$kv"; done
 cd $R; ulimit -c 0
-timeout -s INT 1500 $BIN $HOME/b4s/eboot/EBOOT.elf > $R/run.log 2>&1 &
+timeout -s INT 1800 $BIN ${ENG_EBOOT:-$HOME/b4s/eboot/EBOOT.elf} > $R/run.log 2>&1 &
 sleep 2; PID=$(pgrep -f "^$BIN " | head -1)
 echo "pid=$PID bin=$BIN seg=$SEG segs=$SEGS env=$*" | tee $OUT/info.txt
 md5sum $BIN | cut -c1-32 >> $OUT/info.txt
