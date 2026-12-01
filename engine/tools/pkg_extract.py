@@ -1,6 +1,6 @@
 """pkg_extract.py - extract files from a PS3 .pkg (no RPCS3 GUI needed).
 
-Handles both finalized (retail, AES-128-CTR with the public PS3_GPKG key) and
+Handles both finalized (retail, AES-128-CTR with the PS3_GPKG key) and
 non-finalized/debug (SHA-1 keystream) packages. DRM-free (type 3) content needs
 no per-title RAP/klicensee, so the whole PlayStation Minis catalog opens up.
 
@@ -14,10 +14,19 @@ pure-Python AES now finishes in seconds. Usage:
 """
 import hashlib, os, struct, sys
 
-PS3_GPKG_KEY = bytes.fromhex("00000000000000000000000000000000")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from ps3_keys import load_key, HELP as KEYS_HELP
+
+# Not in the repository: engine/keys/ps3_keys.local.json (or .h), see ps3_keys.py. Without
+# them only debug (non-finalized) packages open; the SHA-1 keystream needs no key.
+PS3_GPKG_KEY = load_key("PS3_GPKG_KEY")
 # PSP/PS1-Classic packages (pkg_type==2, ext-header key_type 1) use the same
 # CTR construction with a different key.
-PSP_PKG_KEY  = bytes.fromhex("00000000000000000000000000000000")
+PSP_PKG_KEY  = load_key("PSP_PKG_KEY")
+
+
+def _have_key(used):
+    return used == "debug" or (PS3_GPKG_KEY if used == "finalized" else PSP_PKG_KEY) is not None
 
 try:                                    # fast C AES; a project dependency (requirements.txt)
     from Crypto.Cipher import AES as _AES
@@ -172,6 +181,8 @@ def main():
         # so the same rule leaves it on the PS3 key throughout.
         alt = {used: dec}
         def with_key(k, off, n):
+            if not _have_key(k):
+                return b""
             if k not in alt:
                 alt[k] = decrypt_range(k, 0, hdr_len)
             return alt[k][off:off + n]
@@ -192,10 +203,14 @@ def main():
 
     used = None
     for cand in (("debug" if rev == 0 else "finalized"), "finalized", "psp", "debug"):
+        if not _have_key(cand):
+            continue
         names = parse_table(cand)
         if names:
             used = cand
             break
+    if not used and (PS3_GPKG_KEY is None or PSP_PKG_KEY is None):
+        print(f"retail/PSP keystreams disabled -- {KEYS_HELP}", file=sys.stderr)
     assert used, "could not decrypt file table with either keystream"
     print(f"rev=0x{rev:04X} keystream={used} items={item_count}"
           f"{'  (pycryptodome)' if _HAVE_PYCRYPTO else '  (pure-python AES)'}")

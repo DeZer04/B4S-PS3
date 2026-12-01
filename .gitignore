@@ -124,3 +124,6 @@ __pycache__/
 .vscode/
 .idea/
 *.swp
+
+# --- PS3 keys: local only (engine/keys/ps3_keys.template.*, README "Keys") ---
+engine/keys/*.local.*
