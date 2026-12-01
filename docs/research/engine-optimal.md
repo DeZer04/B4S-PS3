@@ -7,7 +7,7 @@ whether **>= 35 fps CPU-only battle on the X6** is reachable.
 
 Labels used below: **[M]** measured (with the source), **[E]** estimated (with the reasoning).
 
-## Summary (2026-12-01)
+## Summary (2026-12-01, after review round 2)
 
 (Section numbers 7 and 8 are not used; the order below is the reading order.)
 
@@ -17,19 +17,24 @@ Labels used below: **[M]** measured (with the source), **[E]** estimated (with t
   The real X6 fps of the 2026-11-30 runs is **13.9-14.9**, not 16.2-16.9 (REVIEW R1).
 - **Lifted code** (§2): guest state lives in memory, flags are computed eagerly, a VMX `vmaddfp` is ~35
   NEON instructions, an exact SPU float op 45-86. -O2 changes little (§3); the lifter is the lever.
-- **Prototypes, measured on this PC with in-run ABBA segments** (§10):
-  - `research/spu-slots` (6 run slots, like 6 SPUs): **-21 % process CPU, -41 % pool CPU, involuntary
-    switches 700-1200 → 0** with idle cores; **+2.6 % fps** when starved to 2 vCPUs; no task blocked, the
-    stall valve fired 4 times in 4 minutes.
-  - `research/spu-xfloat` (approximate floats on the audio programs, RPCS3's default trade): **the audio
-    thread -55 %, process -12 %**, +2-9 % fps when starved.
-  - A dedicated core for the main thread: **-28 % fps** when starved; the frame is bound by the combined
-    throughput of main + SPU jobs + nativeFiber.
-- **Projection** (§11): measured changes → **~34 fps CPU-only (30-38)** if the game keeps all 4.15 cores'
-  worth it had, **~25 (22-28) with one A78 kept for RSX**. With the (estimated) PPU lifter work: ~39 / ~29.
-- **Call:** the ≥ 35 fps CPU-only gate is **borderline and not established**; with a core for the renderer
-  it is a **no-go** on current evidence. Next decisive step: X6 run of slots + audio xfloat on the merged
-  tree; continue only if it reaches ≥ 32 fps CPU-only (§11, §12).
+- **Prototypes, measured on this PC with in-run ABBA segments, x86, pre-merge base** (§10):
+  - `research/spu-slots` (6 run slots, like 6 SPUs; v2 with an adaptive stall valve and unit tests):
+    **-19 to -21 % process CPU, -41 % pool CPU, involuntary switches 700-1200 → 0 with idle cores**;
+    **no fps effect when starved to 2 vCPUs** (-0.3 ± 0.4 fps with a time term; round 1's +2.6 % was
+    drift). Its X6 effect cannot be measured on the PC.
+  - `research/spu-xfloat` (approximate floats on the audio programs; v2 is NaN/Inf-free by construction
+    and has a shadow mode): **the audio thread -42 % (hardened; -55 % unhardened), process -8 to -12 %**,
+    the audio output unchanged by every numeric check (blocks/s, non-finite, clipping, RMS, peak).
+  - `research/audio-stats`: **the game's audio is real-time work: with idle cores it fills all 187.5
+    blocks/s, on 2 vCPUs only 68-77 % of them.** On the X6 it needs ~1.8-2.3 A78-s/s exact, ~1.05-1.3 with
+    approximate floats [E]; run4's 0.445 s/s implies most audio blocks were dropped there.
+  - A dedicated core for main on 2 vCPUs: -28 % fps (don't starve the other frame-critical threads).
+- **Projection** (§11, round 2): the measured package gives **~12-32 fps CPU-only on all cores, ~8-27 with
+  one A78 kept for RSX**; the spread is the unknown X6 slots effect and the audio's real-time load.
+- **Call:** the ≥ 35 fps CPU-only gate is **unlikely**; with a core for the renderer it is a **no-go** on
+  current evidence. The X6 run (`tools/x6_abrun.sh`, not run: the phone is off limits) decides the slots
+  step and the audio load. Decision rule: cpu0-6, median of ≥ 3 sustained runs with audio in real time:
+  ≥ 30 go, 24-30 prototype the lifter work and require ≥ +15 % on the X6, < 24 stop (§11).
 
 ## 0. Hosts and what could be measured
 
@@ -474,57 +479,66 @@ ABBA blocks (the second BAAB) and an A/A pair on 2 vCPUs. Data: `docs/research/d
   0.003-0.006 per frame on 2 vCPUs (29 in the whole run); the mean queue wait was 1.6 ms (idle cores) and
   5.2 ms (2 vCPU); the mean task run time 4.1 ms on 2 vCPU, so the adaptive threshold was 16 ms there.
 
-## 11. X6 projection and the 35 fps gate
+## 11. X6 projection and the 35 fps gate (round 2: REVIEW R15, R16, R18)
 
-**Inputs.** X6 run4 (pre-merge build, st020, no patch/DLC, CPU only), per frame at the window's clocks
-(big cores 1.5-1.9 GHz): pool 182.1, audio 32.0, main 28.3, nativeFiber 19.5, RSX FIFO walker 10.0,
-other PPU ~14, other host 10.0 = 298.6 ms; 13.9 fps; the phone was saturated (0.4 of 8 cores idle,
-~3.4 cores of other load incl. 45 % IRQ and a phone deep in swap).
-**X6/PC per-thread ratio** for continuously busy threads: audio 32.0/10.9 = 2.9 (pure lifted SPU code,
-the best proxy for SPU work), main 2.6, nativeFiber 3.2 (stages differ: st020 vs st018).
+**What changed since round 1.** (1) The PC cannot show the slots' X6 effect: with idle cores they remove
+spin that grows into free cores, and when starved they change neither CPU nor fps (§10.4, t = -0.8); the
+X6's excess (pool 182 ms/frame, 86 of it sys) is a different mechanism (A55 placement, migrations, Android
+futex/yield cost, reclaim are the candidates) that only the phone can measure. (2) The audio is real-time
+work (§10.4): every block filled with idle cores, 68-77 % filled when starved. Round 1 modelled it as
+0.2 s/s; that was wrong.
 
-**Step by step** (ms CPU per frame on the X6; ranges carry the uncertainty):
+**Inputs.** X6 run4 (pre-merge, st020, no patch/DLC, CPU only) per frame at the window clocks (big cores
+1.5-1.9 GHz): pool 182.1, audio 32.0, main 28.3, nativeFiber 19.5, RSX FIFO walker 10.0, other ~24; 13.9 fps;
+4.15 cores' worth of CPU for the game (run4's top snapshot showed 0.4 of 8 cores idle, run3's 2.4: whether
+the A55s were saturated is not known, REVIEW R15.2). **X6/PC compute ratio** from the threads with fixed
+per-frame work: main 2.6, nativeFiber 3.2 (the audio thread's 2.9 is not a compute ratio if the X6 dropped
+audio blocks).
 
-| Step | pool | audio (real-time) | main | nativeFiber | RSX | other | total | basis |
-|---|---|---|---|---|---|---|---|---|
-| run4 as measured | 182.1 | 32.0 | 28.3 | 19.5 | 10.0 | ~24 | 298.6 | [M] |
-| + merged PPU patch | 182 | 32 | 25.1 | 16.8 | 10 | 24 | 290 | [M x86 -11/-14 %], [E] same on ARM |
-| + 6 run slots | **33-59** (central 45) | 32 | 25.1 | 16.8 | 10 | 20 | **150-176** | PC slots pool 11.3 (starved) to 20.5 (idle cores) × 2.9 [E]; the X6's extra 4.4x/86 ms sys assumed gone [E] |
-| + approx. audio floats | 45 | **14** | 25.1 | 16.8 | 10 | 20 | **~131** (119-145) | [M] PC -55 % on that thread; ×0.45 [E] |
-| + PPU lifter work (VMX, flags, locals) | 45 | 14 | 18-21 | 9-12 | 10 | 17 | **~116** (101-133) | [E] §2, §9 #2-#3, not prototyped |
-| + SPU locals / job floats | 30-50 | 14 | 19.5 | 10.5 | 10 | 17 | ~111 (98-124) | [E], high risk for the job floats |
+**Audio, real time (R18).** On this PC, filling all 187.5 blocks/s costs 11.8 ms/frame × 60 = **0.71 s/s
+exact, 0.41 s/s with the hardened approximate floats**. × 2.6-3.2 → **the X6 needs 1.8-2.3 A78-s/s exact,
+1.05-1.3 approximate** to keep real time. run4 gave the audio thread 0.445 s/s, so it most likely filled
+only ~20-25 % of the blocks [E: no audio counter in run4; the new X6 driver records it]. This is a fixed
+load of roughly one A78 even with approximate floats, independent of fps.
 
-**From CPU to fps.** §10.3 shows that when cores are scarce the frame is bound by the combined throughput of
-the frame-critical threads, so fps ≈ (capacity − real-time load) / (frame-bound CPU per frame). Capacity
-measured on the saturated X6: 13.9 fps × 298.6 ms = **4.15 cores' worth** for the game; the audio thread is
-real-time (its cost per second, ~445 ms/s exact or ~200 approx., does not scale with fps).
+**Model.** fps = min(main ceiling, (C − R) / F) × clock factor, with C = the game's CPU capacity (core-ms/s),
+R = the real-time audio load, F = frame-bound CPU per frame; validated on the starved PC (fps × CPU/frame ≈
+1.92 cores in every 2-vCPU arm). Main ceiling: main 25.1 ms/frame (merged PPU patch, [E]) at the PC's 89 %
+occupancy → 35.5 fps, ~32-34 at sustained clocks. Clock factor 0.90-0.95 (the cap fell to 1.5 GHz in both
+windows). C: 4150 measured (pessimistic: ~3.4 cores of other load incl. IRQ and swap) to 5000 (the APK,
+less background load); one A78 for the renderer: C − 1000.
 
-| Package | frame-bound CPU (ms) | fps, game gets 4.15 cores | fps, one A78 kept for RSX (3.15) |
-|---|---|---|---|
-| measured changes only (merged patch + slots + approx. audio floats) | 117 (105-131) | **~34 (30-38)** | **~25 (22-28)** |
-| + PPU lifter work (estimated) | 102 (87-119) | ~39 (33-45) | ~29 (25-34) |
-| + SPU locals / job floats (estimated, risky) | 97 (84-110) | ~41 (36-47) | ~30 (27-35) |
+| Package (all [E] on the X6) | F (ms/frame) | R (s/s) | all cores | one A78 kept for RSX |
+|---|---|---|---|---|
+| merged patch only, exact audio, pool as today | 254 | 1.8-2.3 | ~7-12 | ~3-8 |
+| + slots: pool 142 (only the PC-starved -22 %) | 214 | 1.8-2.3 | ~8-15 | ~5-10 |
+| + slots: pool 33 (the X6 excess fully gone) | 105 | 1.8-2.3 | ~16-29 | ~7-20 |
+| **measured package: + approx. audio floats**, pool 142 → 33 | 214 → 105 | 1.05-1.3 | **~12-32** | **~8-27** |
+| + PPU lifter work (main -25 %, nativeFiber -40 %, other -15 %) | 196 → 90 | 1.05-1.3 | ~13-42 | ~9-31 |
+| + an audio DSP 2x cheaper (native or better lifted code) | 196 → 90 | 0.5-0.65 | ~16-43 (main-capped ~45) | ~12-37 |
 
-Further corrections that all point down: the window clocks were 1.5-1.9 GHz and fell to the 1.5 GHz cap
-by its end (sustained: about -5 to -10 %); the X6 numbers are from st020 and the PC ratios from st018;
-the main thread needs its own CPU plus waits inside each frame (at 35 fps it has 28.6 ms for 18-25 ms of
-CPU). One point up: the 3.4 cores of other load on the phone (swap, IRQ) may shrink with less memory
-pressure and in the APK's top-app cgroup.
+Bounds: low = pool 142, C = 4150, the high R, clock 0.90; high = pool 33, C = 5000, the low R, clock 0.95,
+then the main ceiling (~34 now, ~45 with the lifter work). Example, the measured package, high end with a
+renderer core: (4000 − 1050) / 105 × 0.95 = 26.7.
 
-**Go/no-go.**
-- **Gate as stated (≥ 35 fps CPU-only):** with what is measured here the central estimate is ~34 fps
-  (30-38), at the gate but not over it, and it rests on two estimated steps (the X6 magnitude of the slots,
-  and the X6 ratio of the audio change). **Not established; borderline.** It becomes likely (~39, 33-45)
-  only with the PPU lifter work (VMX lowering, flags, registers as locals), which is estimated, not
-  prototyped.
-- **Gate with a core kept for the RSX backend** (REVIEW R5; the real game needs it): ~25 fps (22-28) with
-  the measured changes, ~29 (25-34) with the lifter work, ~30 (27-35) with everything listed. **No-go** for
-  35 on current evidence. That is about the PS4-base port's ~28 fps with rendering, so on today's evidence
-  the PS3 base would not clearly beat it.
-- **Decision rule I propose:** port `research/spu-slots` + `research/spu-xfloat` (audio only) to the merged
-  tree, build for Android, and measure on the X6 when allowed (§12). If CPU-only battle reaches **≥ 32 fps**
-  with them, the lifter work (VMX lowering first, then flags/locals) is worth doing and the gate is in
-  reach; below ~28 fps, stop the PS3 base.
+**Go/no-go (REVIEW R15 accepted, made stricter by R18).**
+- **Gate as stated (≥ 35 fps CPU-only, all cores): unlikely.** The measured package's band is ~12-32 and
+  its top needs the X6 pool excess to vanish completely; only the PPU lifter work plus a cheaper audio DSP
+  put 35 inside the band. Round 1's 30-38 was the optimistic half and left out the audio's real-time load.
+- **With one A78 kept for the renderer: no-go on current evidence** (~8-27, ~12-37 only with every
+  estimated change). That is below or at the PS4-base port's ~28 fps with rendering.
+- **The X6 measurement decides the slots step and the audio load** (`tools/x6_abrun.sh`, §12); nothing on
+  the PC can.
+
+**Decision rule (REVIEW R16, adopted).** On the X6, merged build with slots and approximate audio floats,
+**confined to cpu0-6** (3 A78 + 4 A55, one A78 left for the renderer), **median of ≥ 3 sustained 10-min
+runs**, and only counting runs where the **audio keeps real time (≥ 185 of 187.5 blocks/s with data)**:
+- **≥ 30 fps → go** (lifter work, then the RSX backend);
+- **24-30 → prototype the lifter work first** (VMX lowering, then flags/locals) and continue only if it
+  shows **≥ +15 % on the X6**;
+- **< 24 → stop the PS3 base.**
+- Report all-core alongside. The GPU (Adreno 710 at 720p; ARMSX3 is ~20 fps with rendering) can cap the
+  result regardless of the CPU (REVIEW R10, APK3's work).
 
 ## 12. Queued measurements
 
