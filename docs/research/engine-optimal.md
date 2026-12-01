@@ -453,7 +453,7 @@ ABBA blocks (the second BAAB) and an A/A pair on 2 vCPUs. Data: `docs/research/d
 | **2 vCPU, pool** | 11, 14, 16, 17, 19, 20 | 44.5-47.8 | 40.9-43.9 | 14.1-15.2 | 10.1-10.8 | **127-136** |
 | **2 vCPU, 6 slots v2** | 12, 13, 15, 18 | 45.2-46.1 | 42.3-43.6 | 10.1-12.1 | 11.2-11.5 | **140-144** |
 
-- **Slots with idle cores, reproduced:** process -18 % (65.9 → 53.8 ms/frame, ABBA medians), pool -40 %,
+- **Slots with idle cores, reproduced:** process -19 % (66.2 → 53.8 ms/frame, medians), pool -41 %,
   sys -50 %, involuntary switches 670-1000 → 0. A/A at the start: 66.7 vs 66.0 (1 %).
 - **Slots when starved: no fps effect.** A least-squares fit with a time term over the ten 2-vCPU
   segments gives **-0.30 fps (se 0.37, t -0.8)** for the slots, against a drift of +0.31 fps per segment
