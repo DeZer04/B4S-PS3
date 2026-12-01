@@ -403,3 +403,24 @@ Same method; the variant has both changes, the MultiStream programs (`spu_3cf4c9
   at placement/priority for the main thread (§10.3).
 - The main thread also burns less CPU per frame when starved (7.0 vs 10.6 ms): ~3.5 ms of its 16-vCPU
   CPU is spinning/polling that only happens when a core is free.
+
+### 10.3 Placement: a core of its own for the main thread? (`ab_place_1`) [M]
+
+Same sx variant (6 slots, approximate audio floats). `0/2` = the main PPU thread alone on vCPU 0, every
+other thread on vCPU 2; `0,2` = all threads share both. Data: `docs/research/data/ab_place_1.txt`.
+
+| host CPUs | placement | fps (ABBA) | main run-queue wait | pool run-queue wait | nativeFiber run-queue wait |
+|---|---|---|---|---|---|
+| 3 vCPU | shared 0,2,4 | 59.3, 59.8 | 2.7 | 34 | - |
+| 3 vCPU | main alone on 0, rest on 2,4 | 58.6, 58.5 | 0.0 | 50-55 | - |
+| 2 vCPU | shared 0,2 | **47.9, 47.3** | 6.9-7.2 | 54 | 7.6 |
+| 2 vCPU | main alone on 0, rest on 2 | **34.6, 33.6** | 0.0 | 98 | 19.0 |
+
+- **Giving the main thread a core of its own makes it worse (-28 % fps when cores are scarce)**, although
+  its run-queue wait drops to zero: the SPU slots, the nativeFiber PPU thread and the audio thread then
+  share one core and the frame waits for them. The frame is bound by the **combined throughput of main +
+  SPU job work + nativeFiber**, not by the main thread alone. For the X6 this means: keep all
+  frame-critical threads together on the A78 cluster, move only what is not frame-critical (audio, minor
+  PPU threads) to the A55s, and do not dedicate an A78 to the main thread.
+- One more starved xfloat pair: exact 45.1 fps vs approximate 49.4/47.9 (+4 to +9 %); with §10.2's
+  pair (+2.1 %) the approximate audio floats are worth ~+2 to +9 % fps when cores are scarce.
