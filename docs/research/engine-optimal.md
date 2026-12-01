@@ -1,0 +1,97 @@
+# The optimal PS3 engine for the Poco X6: research notes
+
+Agent ENGINE, started 2026-12-01. Written continuously; sections marked *(open)* are not done yet.
+Question: what design and changes give the fastest PS3 execution on Android arm64 (Poco X6,
+Snapdragon 7s Gen 2: 4x Cortex-A78 @ 2.4 GHz + 4x A55, Adreno 710), how much each is worth, and
+whether **>= 35 fps CPU-only battle on the X6** is reachable.
+
+Labels used below: **[M]** measured (with the source), **[E]** estimated (with the reasoning).
+
+## 0. Hosts and what could be measured
+
+- `<build-host>` (the locked A/B host) was **offline** all session (ssh timeout at 2026-12-01 morning).
+- This PC: WSL `Ubuntu-24.04` (i5-13400, 6P+4E, 16 vCPU, 7.8 GB), shared with other sessions, so no
+  locked measurements here; A/B runs here are interleaved and repeated, and reported with their spread.
+  WSL itself restarted under other sessions twice during the morning (`Wsl/Service/E_UNEXPECTED`).
+- The X6 is off limits; all X6 numbers are from the 2026-11-30 runs in `recomp/runs/x6_battle_run{3,4}`
+  of the old tree (a build from before the merged perf patches, lift at -O1, most likely without
+  `-mcpu`: `PORT_ANDROID_CPU` arrived with the merge).
+
+## 1. Where the time goes
+
+### 1.1 X6, battle st020, CPU only (run4: 16.2 fps; run3: 16.9 fps) [M]
+
+Per-thread `utime`/`stime` deltas over the B+20..B+80 window, divided by the flips in it
+(`tools/research/x6_thread_categories.py recomp/runs/x6_battle_run4 24057`):
+
+| Category | threads | user ms/frame | sys ms/frame | total | share |
+|---|---|---|---|---|---|
+| SPURS task pool (job runner tasks) | 41 | 95.6 | 86.4 | **182.1** | 61 % |
+| MultiStream audio (raw SPU thread, lifted SPU + flash plug-ins) | 1 | 31.5 | 0.5 | 32.0 | 11 % |
+| main PPU thread (game update, task dispatch) | 1 | 23.1 | 5.1 | 28.3 | 9.5 % |
+| PPU "nativeFiber Thread" (VMX math) | 1 | 16.3 | 3.3 | 19.5 | 6.5 % |
+| runtime thread tid+15 (not a PPU thread; likely the GCM/RSX FIFO walker) | 1 | 9.0 | 0.9 | 10.0 | 3.3 % |
+| other PPU threads (sSound::UpdateThread 4.3, DecodeThread 2.9, snddrv_ms 2.6, ...) | 21 | ~9 | ~5 | ~14 | 4.7 % |
+| other host threads | 14 | 1.8 | 8.2 | 10.0 | 3.3 % |
+| **process** | | **187.0** | **111.6** | **298.6** | |
+
+Run3 (16.9 fps) has the same shape: pool 180.1 (95.1 user + 85.1 sys), audio 30.4, main 24.9, nativeFiber 19.1.
+
+Facts that follow from it:
+
+1. **The SPURS task pool is 61 % of the CPU and 47 % of it is kernel time.** The battle starts
+   **~39 job-runner tasks per frame** on both hosts [M: `task pool: tasks=` lines per `SetPrepareFlip`
+   in the battle part of `prof_pool.log` (PC, 60 fps): 37-39; `x6_battle_run{3,4}/run.log`: 38-41], so
+   the count is per frame, not per second (no physics sub-stepping at low fps): CPU per frame is comparable
+   across hosts.
+2. On the X6 one task costs **~4.7 ms of CPU** (182 / 39), on `<build-host>` ~1.1 ms and on this PC ~0.8 ms
+   (below). The X6/`<build-host>` ratio is **4.4x for pool threads but only 1.9x for the main thread** and
+   2.3-2.4x for the audio and VMX threads, which run continuously.
+3. The pool rotates every task through ~41 threads (a `pthread_cond_signal` wakes the longest waiter), so
+   each thread runs about one task per frame. **[E]** On a big.LITTLE phone this is the worst case for
+   the scheduler: every pool thread looks small to PELT/EAS utilisation tracking, so the tasks land on the
+   A55s and on cold caches, and each hand-off is a futex wake plus a migration. That is consistent with the
+   4.4x ratio (an A55 is ~2-3x slower than an A78 at equal clock) and with the 86 ms/frame of sys time.
+   Not proven: there is no per-thread core residency data from the X6 run (queued, section 12).
+4. The main thread is busy only **46 %** of the frame on the X6 (28.3 of 61.7 ms) against ~89 % on `<build-host>`
+   at the 60 fps cap (14.8 of 16.7 ms). On the X6 it spends ~33 ms per frame waiting, mostly on the job
+   runner tasks (the game creates ~39 tasks and joins them ~100 times a frame; comment in
+   `engine/runtime/spu/spu_workload.c` at `spu_taskset_exit_wake`). **So on the X6 the frame is bound by
+   the SPU task latency/throughput, not by PPU code.** At 35 fps (28.6 ms/frame) the main thread's own
+   CPU (28.3 ms pre-merge, ~25 ms with the merged PPU patch [E: -11.4 % measured on `<build-host>`]) would also be
+   at the limit, so both must drop.
+5. top during the X6 window [M: `x6_battle_run4/top.txt`]: 424 % user, 283 % sys, 45 % irq, 41 % idle of
+   800 %; big cores capped at 1.5-1.9 GHz (`thermal.txt`), cpu0 (A55) at 1.8 GHz.
+
+### 1.2 PC, battle (`<build-host>` st021, locked; this PC st018) [M]
+
+From `recomp/runs/rn/abres` (PPU agent report) and `recomp/runs/prof_pool.*`:
+
+| Thread | `<build-host>` base (abBase avg) | `<build-host>` merged PPU patch (abPpu avg) | this PC, 2026-11-26 "pool" build |
+|---|---|---|---|
+| process | 81.8 | 74.2 | 62.9 |
+| main PPU | 14.76 | 13.08 | 10.84 |
+| MultiStream audio SPU | 13.14 | 13.55 | 10.62 |
+| nativeFiber (VMX) | 8.30 | 7.14 | 6.07 |
+| next runtime thread | 2.98 | 2.51 | 2.00 |
+| SPURS pool, ~40 threads | ~41 (1.0-1.03 each) | ~35 (0.88 each) | ~32 (0.28 each, ~100 threads) |
+
+Profile shape on `<build-host>` (perf -g on the whole process, `HARNESS_READY.txt`): kernel 31 % of samples:
+`__schedule` 13.6 % (10.2 % reached through `sched_yield` from a frame-pointer-less caller),
+`_raw_spin_unlock_irqrestore` 5.5 % (futex wakes from `spu_workload_dispatch_async`), syscall entry 4 %,
+`do_sched_yield` 3 %; libc 8.4 % (memmove 4.1 %, memset 1 %). Lifted SPU code of the job runner
+(`spu_76bc0d5c...`) and the MultiStream DSP (`spu_3cf4c9b0...`, `mstreami3dl2_*`, `flashatrac_*`)
+dominate user time; `vmx_vmaddfp` is the top PPU symbol (it is an out-of-line call per VMX op).
+
+### 1.3 Categories, as far as the data allows
+
+| Category | Where it shows | Size |
+|---|---|---|
+| SPU task hand-off, scheduling, kernel | pool threads' sys time, `__schedule`/futex/`sched_yield` | X6: ~86 ms sys + an unknown part of the 96 ms user [M]; PC: ~30 % of samples [M] |
+| lifted SPU code (job runner jobs) | pool user time | X6: <= 96 ms/frame [M upper bound] |
+| lifted SPU code (MultiStream audio DSP) | audio thread | X6 32 ms, PC 13 ms [M] |
+| lifted PPU code | main + nativeFiber + other PPU threads | X6 ~55 ms user [M]; VMX helpers are ~18 % of the VMX thread and ~6 % of main on x86 [M, DWARF] |
+| HLE runtime (SPURS, syscalls) | main thread sys time, fingerprint/dispatch | X6 main sys 5.1 ms [M]; fingerprint 3.4 % of main on PC before the fix [M] |
+| guest memory access, byteswap | inside lifted code | not separable from the profiles; see section 2 |
+| indirect-call dispatch | `ps3_indirect_call_impl` | 1.1 % of main on PC [M] |
+| fiber switches | nativeFiber thread | small on PC (no fiber symbol in the top 40) [M] |
