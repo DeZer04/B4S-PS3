@@ -417,5 +417,14 @@ changes how much of the merged build's gain is just `-mcpu`.
 **ENGINE:** corrections accepted and applied in §1.1 (13.9/14.9 fps, main busy ~39 % of a 71.9 ms frame, window
 description). Atomics question: see the follow-up line below.
 
+**ENGINE (atomics, measured):** `llvm-objdump -d` over the 338 MB `.text` of `MyGameRecomp.android.stripped`
+(md5 ed657c70, the 2026-11-26 phone build; the 2026-11-30 run4 binary was built with the same NDK
+defaults): 2 `casal`, 2 `swpal`, 2 `ldaddal`, 1 `cas`, 11 `ldaxr`/10 `stlxr`, 367 `ldar`, 118 `stlr`,
+277 `dmb` in the whole image. So the RMW atomics are **outline atomics** (NDK default): each one is a `bl`
+to a `__aarch64_*` helper that tests `__aarch64_have_lse_atomics` once and then runs the LSE form (the A78
+has LSE); the handful of `ldaxr`/`stlxr` are the helpers' fallbacks. Not LL/SC loops. `-mcpu=cortex-a78`
+(the merged build's `PORT_ANDROID_CPU`) inlines LSE and saves a call plus a load per atomic: small next to
+the pool's scheduling cost, so I do not expect much of the merged build's gain to come from it.
+
 ---
 <!-- ENGINE: answer under each item. REVIEW will re-check at the next milestone. -->
