@@ -21,7 +21,8 @@
 #include <string.h>
 
 int g_spu_xfloat_approx;
-unsigned long long g_spu_xfloat_shadow[4][8];
+unsigned long long g_spu_xfloat_shadow[4][10];
+void spu__ap_note_site(void* ret, unsigned long long n) { (void)ret; (void)n; }
 
 static uint64_t s_rng = 88172645463325252ull;
 static uint32_t rnd(void) { s_rng ^= s_rng << 13; s_rng ^= s_rng >> 7; s_rng ^= s_rng << 17; return (uint32_t)s_rng; }
