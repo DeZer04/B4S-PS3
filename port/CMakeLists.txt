@@ -235,6 +235,7 @@ endif()
 # It must come after the set_source_files_properties() above: that call replaces COMPILE_DEFINITIONS, so a
 # define appended before it is lost without a warning. The check below fails the configure if that happens.
 set(PORT_SPU_XFLOAT_SWITCH_TUS "" CACHE STRING "Regex of SPU sources with the approximate-float switch")
+set(PORT_SPU_XFLOAT_EXPECT "" CACHE STRING "Exact number of SPU sources the regex must match (empty: at least one)")
 option(PORT_SPU_XFLOAT_SHADOW "Build the switched SPU sources in shadow mode" OFF)
 if(PORT_SPU_XFLOAT_SWITCH_TUS)
     if(PORT_SPU_XFLOAT_SHADOW)
@@ -257,6 +258,10 @@ if(PORT_SPU_XFLOAT_SWITCH_TUS)
     if(_xf_n EQUAL 0)
         message(FATAL_ERROR "xfloat: PORT_SPU_XFLOAT_SWITCH_TUS matched no SPU source")
     endif()
+    if(NOT PORT_SPU_XFLOAT_EXPECT STREQUAL "" AND NOT _xf_n EQUAL PORT_SPU_XFLOAT_EXPECT)
+        message(FATAL_ERROR "xfloat: PORT_SPU_XFLOAT_SWITCH_TUS matched ${_xf_n} SPU sources, expected ${PORT_SPU_XFLOAT_EXPECT}")
+    endif()
+    message(STATUS "xfloat: ${_xf_n} SPU source(s) with ${_xf_def}")
 endif()
 
 # app.rc carries the icon, the version block and the manifest, and needs a
