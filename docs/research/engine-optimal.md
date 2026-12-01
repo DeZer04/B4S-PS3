@@ -37,7 +37,7 @@ later at each end), divided by the flips in it
 | MultiStream audio (raw SPU thread, lifted SPU + flash plug-ins) | 1 | 31.5 | 0.5 | 32.0 | 11 % |
 | main PPU thread (game update, task dispatch) | 1 | 23.1 | 5.1 | 28.3 | 9.5 % |
 | PPU "nativeFiber Thread" (VMX math) | 1 | 16.3 | 3.3 | 19.5 | 6.5 % |
-| runtime thread tid+15 (not a PPU thread; likely the GCM/RSX FIFO walker) | 1 | 9.0 | 0.9 | 10.0 | 3.3 % |
+| runtime thread tid+15 (not a PPU thread; the GCM/RSX FIFO walker, see 1.3) | 1 | 9.0 | 0.9 | 10.0 | 3.3 % |
 | other PPU threads (sSound::UpdateThread 4.3, DecodeThread 2.9, snddrv_ms 2.6, ...) | 21 | ~9 | ~5 | ~14 | 4.7 % |
 | other host threads | 14 | 1.8 | 8.2 | 10.0 | 3.3 % |
 | **process** | | **187.0** | **111.6** | **298.6** | |
@@ -102,6 +102,15 @@ dominate user time; `vmx_vmaddfp` is the top PPU symbol (it is an out-of-line ca
 | guest memory access, byteswap | inside lifted code | not separable from the profiles; see section 2 |
 | indirect-call dispatch | `ps3_indirect_call_impl` | 1.1 % of main on PC [M] |
 | fiber switches | nativeFiber thread | small on PC (no fiber symbol in the top 40) [M] |
+
+Per-thread split of the `<build-host>` perf samples (`ppuperf_ppu0.txt`, top 40 symbols per thread, % of all
+process samples) [M]: the **nativeFiber (VMX) thread: VMX helpers 8.8 % vs lifted PPU code 7.8 %** — the
+out-of-line VMX helpers are more than half of what is visible on that thread; main: lifted PPU 8.4 %, VMX
+helpers 2.7 %, runtime 2.9 %; the audio thread: lifted SPU 27.2 %, runtime 2.1 %. The busy non-PPU runtime
+thread (`<build-host>` tid+5, X6 tid+15) is the **GCM/RSX FIFO walker**: `gcm_rsx_process_fifo_unlocked`,
+`rsx_process_method`, **`rsx_process_vp_run`/`rsx_vp_const_word` (software vertex-program execution, which
+`PS3_RSX_NULL_NODRAW` does not need)** and memmove. With a real RSX backend this thread's cost changes
+anyway (REVIEW R10); in the CPU-only gate the vertex-program run is an artifact worth skipping under NODRAW.
 
 ### 1.4 This PC, fresh baseline (2026-12-01, old 2026-11-26 build, st018, full 16 vCPUs) [M]
 
