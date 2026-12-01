@@ -236,3 +236,25 @@ SPU tasks per frame stayed at 38-39.4 in every segment (the work is the same).
   tasks' run-queue wait falls from 85 to 22-25 ms/frame** (they wait in the slot queue instead).
 - So the slots remove the spin and the scheduler churn; they do not make the SPU work itself cheaper
   (~15 ms/frame of real job work on this PC).
+
+## 3. Compile strategy
+
+- **-O1 vs -O2 on lifted PPU code: small.** Static arm64 counts (NDK clang 19, `-mcpu=cortex-a78`):
+  `func_00EC0FD4` 5,686 → 5,345 instructions (-6 %), `func_00E51D4C` 10,090 → 10,034 (-0.5 %),
+  `func_00ABCFB0` 1,048 → 1,398 (+33 %, unrolled byte loops). With guest state in `ctx` memory and a
+  slow-path call per memory access the optimiser has little to work with; I expect <= 5 % on the PPU
+  threads from -O2 [E]. Not worth the 4-5 GB/chunk NDK compiles for the whole lift.
+- **A hot set at -O2/-O3 is cheap if wanted later:** compile the ~50 hottest functions (from a profile)
+  into one extra TU with their chunk's preamble, and weaken those symbols in the -O1 chunk objects
+  (`llvm-objcopy --weaken-symbol`), so the linker takes the optimised copies. No chunk recompile, a few
+  hundred MB of RAM. The same TU can carry PGO (`-fprofile-use`) for just those functions.
+- **PGO / LTO on the whole lift: not affordable** (a lift chunk needs ~3.4 GB in clang already; LTO would
+  need the whole 1.6 GB of C in one link). ThinLTO might fit on `<build-host>`'s 24 GB but buys cross-chunk
+  inlining of tiny guest leaf functions at best; the codegen problems in section 2 are not inlining
+  problems.
+- **`-mcpu=cortex-a78`** (in the merged build): inlines LSE atomics instead of outline-atomic calls
+  (REVIEW R11 answer), allows `ldapr`/dot-product; small for this workload [E].
+- **The lifter changes are the compile strategy that matters**: CR/XER/CTR as locals with dead-flag
+  elimination, callee-saved and non-argument GPRs as locals (XenonRecomp's opt-in flags), the VMX
+  lowering of section 2, and a cheaper `PPU_MM_SNAP` (one pointer to a struct of the memory-model
+  globals instead of ~10 GOT loads per call). Each needs a re-lift and a full rebuild (`<build-host>`).
