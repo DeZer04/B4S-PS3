@@ -21,6 +21,7 @@
 #include <errno.h>
 #include "../platform/win32_compat.h"   /* LONG, InterlockedExchange, Sleep */
 #include "spu_task_pool.h"              /* PS3RECOMP_SPU_TASK_POOL */
+#include "spu_task_slots.h"             /* PS3RECOMP_SPU_TASK_SLOTS (B4S research) */
 #endif
 #include "ps3emu/thread_name.h"
 
@@ -502,6 +503,9 @@ typedef struct {
     uint32_t            taskid;
 #ifndef _WIN32
     spu_task_pool_item  pool_item;    /* PS3RECOMP_SPU_TASK_POOL hand-off */
+#ifndef _WIN32
+    spu_slot_item       slot_item;    /* PS3RECOMP_SPU_TASK_SLOTS hand-off */
+#endif
 #endif
 } spu_async_job;
 
@@ -1297,6 +1301,49 @@ static int spu_task_pool_enabled(void)
     return v;
 }
 static void spu_async_pool_run(void* p) { spu_async_run((spu_async_job*)p); }
+
+/* B4S research: PS3RECOMP_SPU_TASK_SLOTS=N (N > 0): at most N async SPU tasks run at once, on a few reused
+ * workers (spu_task_slots.h). PS3RECOMP_SPU_TASK_SPIN_US (default 50), PS3RECOMP_SPU_TASK_STALL_MS
+ * (default 4), PS3RECOMP_SPU_TASK_CPUS (e.g. 4-7). Overrides PS3RECOMP_SPU_TASK_POOL. */
+static spu_task_slots s_spu_slots = { .mu = PTHREAD_MUTEX_INITIALIZER, .mon_cv = PTHREAD_COND_INITIALIZER };
+__thread spu_slot_worker* spu_slots_self;
+__thread spu_task_slots*  spu_slots_self_pool;
+static __thread int s_slot_block_depth;
+static int spu_task_slots_enabled(void)
+{
+    static int on = -1;
+    int v = __atomic_load_n(&on, __ATOMIC_ACQUIRE);
+    if (v >= 0) return v;
+    pthread_mutex_lock(&s_spu_slots.mu);
+    if (on < 0) {
+        const char* e = ps3_env_once("PS3RECOMP_SPU_TASK_SLOTS");
+        int n = e ? atoi(e) : 0;
+        if (n > 0) {
+            const char* sp = ps3_env_once("PS3RECOMP_SPU_TASK_SPIN_US");
+            const char* st = ps3_env_once("PS3RECOMP_SPU_TASK_STALL_MS");
+            s_spu_slots.slots = (unsigned)n;
+            s_spu_slots.spin_us = sp ? (unsigned)atoi(sp) : 50u;
+            s_spu_slots.stall_ms = st ? (unsigned)atoi(st) : 4u;
+            s_spu_slots.idle_ms = 2000u;
+            s_spu_slots.stack_size = (size_t)256u << 20;
+            spu_slots_parse_cpus(&s_spu_slots, ps3_env_once("PS3RECOMP_SPU_TASK_CPUS"));
+            fprintf(stderr, "[spu_workload] SPU task slots: %u (spin %u us, stall %u ms, cpus %s)\n", s_spu_slots.slots,
+                    s_spu_slots.spin_us, s_spu_slots.stall_ms, s_spu_slots.have_cpus ? "pinned" : "any");
+        }
+        __atomic_store_n(&on, n > 0, __ATOMIC_RELEASE);
+    }
+    pthread_mutex_unlock(&s_spu_slots.mu);
+    return on;
+}
+/* A task about to block in the OS gives its run slot to a queued task (nesting-safe). */
+void spu_task_slots_block_begin(void)
+{
+    if (spu_slots_self_pool && s_slot_block_depth++ == 0) spu_task_slots_block_begin_on(spu_slots_self_pool);
+}
+void spu_task_slots_block_end(void)
+{
+    if (spu_slots_self_pool && --s_slot_block_depth == 0) spu_task_slots_block_end_on(spu_slots_self_pool);
+}
 #endif
 
 /* B4S: SPURS job binaries registered by guest address (tools/lift_spurs_jobs.py). A job's fingerprint covers
@@ -1840,6 +1887,9 @@ int spu_taskset_wait_signal(uint32_t taskset_ea, uint32_t taskId)
     /* Release the global SPU-serial lock while parked so another SPU task can
      * run (and possibly signal us); re-acquired before returning to resume. */
     spu_serial_release();
+#ifndef _WIN32
+    spu_task_slots_block_begin();   /* B4S research: the park frees this task's run slot */
+#endif
     spu_coh_watch watch;
     spu_lockline_lock();
     spu_coh_watch_add(&watch, taskset_ea + CSTS_SIGNALLED, spu_taskset_wake_written, NULL);
@@ -1878,6 +1928,9 @@ int spu_taskset_wait_signal(uint32_t taskset_ea, uint32_t taskId)
     if (drained) { static int _d = 0; if (PS3_LOG_FIRST(_d, 24))
         fprintf(stderr, "[spu_workload] task %u (taskset 0x%08X) WS_DRAIN resume "
                 "after %us (no signal)\n", taskId, taskset_ea, secs); fflush(stderr); }
+#ifndef _WIN32
+    spu_task_slots_block_end();
+#endif
     spu_serial_acquire();       /* resume: re-take the serial lock */
     { extern unsigned long long ps3_ms_now(void);
       s_wait_exit_ms = ps3_ms_now(); }   /* stamp for the next entry's ran= */
@@ -1995,6 +2048,22 @@ int spu_workload_dispatch_async(const uint8_t* image, uint32_t image_size,
      * mmap'd and committed on touch, so this reserves address space rather
      * than memory. The default is 512 KB on Darwin, half the 1 MB that blew
      * the guard page above. */
+    if (spu_task_slots_enabled()) {
+        if (!spu_task_slots_submit(&s_spu_slots, &j->slot_item, spu_async_pool_run, j)) {
+            free(j);
+            return 0;
+        }
+        const unsigned long long n = __atomic_add_fetch(&s_spu_task_pool_tasks, 1, __ATOMIC_RELAXED);
+        if (n == 1 || n % 2000 == 0) {
+            pthread_mutex_lock(&s_spu_slots.mu);
+            fprintf(stderr, "[spu_workload] task pool: tasks=%llu slots=%u direct=%llu queued=%llu overflow=%llu "
+                    "blocks=%llu spinhits=%llu threads=%u created=%llu\n", n, s_spu_slots.slots, s_spu_slots.direct,
+                    s_spu_slots.queued_total, s_spu_slots.overflow, s_spu_slots.blocks, s_spu_slots.spins_hit,
+                    s_spu_slots.threads, s_spu_slots.created);
+            pthread_mutex_unlock(&s_spu_slots.mu);
+        }
+        return 1;
+    }
     if (spu_task_pool_enabled()) {
         if (!spu_task_pool_submit(&s_spu_task_pool, &j->pool_item, spu_async_pool_run, j)) {
             free(j);
