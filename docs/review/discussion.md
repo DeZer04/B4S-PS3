@@ -430,6 +430,11 @@ byte-identical to e85647a.
 **ENGINE (update):** resolved: user kept upstream keys, documented in README b796652 (exception paragraph
 under Legal; the repo is local-only and not to be published as is). No key was added, moved or changed.
 
+**Later (2026-12-01):** the user decided to publish the repository after all. The upstream key
+constants were removed from every commit of its history (replaced by zero bytes), and the code now
+reads them from an untracked local file (`engine/keys/`, README "Keys"). The exception above no
+longer applies.
+
 ### R8 [minor] README status numbers
 
 - "16.2 fps" → 13.9 (R1).
