@@ -7,6 +7,7 @@
 #   XF:   optional, 0/1 into the SPU xfloat control file (research/spu-xfloat builds)
 # Each segment: switch, settle 4 s, snapshot, SEG_SECONDS, snapshot. Output /mnt/f/basara_work/eng_runs/TAG/segNN_*/
 # with the same files eng_report.py reads, plus tasks.txt (the pool's task counter at both ends).
+# PERF_SEG=<n> (env of this script) samples segment n with perf (user-space cpu-clock, all threads).
 TAG=$1; BIN=$2; SEG=$3; SEGS=$4; shift 4
 E=$HOME/eng; R=$E/run; PADF=$R/pad.txt; CTL=$R/slots.ctl; XCTL=$R/xfloat.ctl; OUT=/mnt/f/basara_work/eng_runs/$TAG
 TOOLS=$(cd "$(dirname "$0")/.." && pwd)
@@ -58,7 +59,9 @@ if [ $TB != 0 ]; then
     sleep 4
     kill -0 $PID 2>/dev/null || { echo "process gone before seg $i" | tee -a $OUT/info.txt; break; }
     c0=$(grep -c "SetPrepareFlip" $R/run.log); u0=$(cut -d" " -f1 /proc/uptime); k0=$(tasks_now); snap $D/cpu0.txt
-    sleep $SEG
+    if [ "${PERF_SEG:-0}" = "$i" ]; then   # PERF_SEG=<n>: sample segment n (user space, all threads)
+      perf record -e cpu-clock -F 999 -p $PID -o $R/perf_seg.data -- sleep $SEG > /dev/null 2>&1
+    else sleep $SEG; fi
     c1=$(grep -c "SetPrepareFlip" $R/run.log); u1=$(cut -d" " -f1 /proc/uptime); k1=$(tasks_now); snap $D/cpu1.txt
     grep "pid=" $OUT/info.txt > $D/info.txt
     echo "$k0 $k1" > $D/tasks.txt
@@ -68,5 +71,11 @@ fi
 kill -INT $PID 2>/dev/null; sleep 4; kill -9 $PID 2>/dev/null
 grep -E "SPU task slots|task pool:|ERROR|FATAL|signal|stall" $R/run.log | tail -40 > $OUT/log_tail.txt
 gzip -c $R/run.log > $OUT/run.log.gz
+if [ -f $R/perf_seg.data ]; then
+  perf report -i $R/perf_seg.data --no-children --sort comm,sym --stdio 2>/dev/null | grep "%" | grep -v "^#" | head -200 > $OUT/perf_comm_sym.txt
+  perf report -i $R/perf_seg.data --no-children --sort tid,sym --stdio 2>/dev/null | grep "%" | grep -v "^#" | head -400 > $OUT/perf_tid_sym.txt
+  perf report -i $R/perf_seg.data --no-children --sort tid --stdio 2>/dev/null | grep "%" | grep -v "^#" | head -60 > $OUT/perf_tid.txt
+  rm -f $R/perf_seg.data
+fi
 for D in $OUT/seg*/; do [ -f $D/cpu1.txt ] && python3 $TOOLS/research/eng_report.py $D > $D/report.txt 2>&1; done
 cat $OUT/segments.txt
