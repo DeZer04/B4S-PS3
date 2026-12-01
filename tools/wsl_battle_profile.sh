@@ -30,8 +30,8 @@ done
 echo "pid=$PID"; [ -n "$PID" ] || { echo "no game process in $R"; exit 1; }
 TS=0; TL=0; TB=0; last=0; n=0; pos=0
 # Per-thread CPU ticks (utime+stime, USER_HZ) and names, for CPU ms per frame.
-cpusnap() { echo "PROC $(awk '{print $14+$15}' /proc/$PID/stat) whole_process(incl._exited_threads)" > $1;
-  for t in /proc/$PID/task/*; do echo "${t##*/} $(awk '{print $14+$15}' $t/stat 2>/dev/null) $(cat $t/comm 2>/dev/null | tr ' ' _)"; done >> $1; }
+cpusnap() { echo "PROC $(sed 's/^.*) //' /proc/$PID/stat | awk '{print $12+$13}') whole_process(incl._exited_threads)" > $1;
+  for t in /proc/$PID/task/*; do echo "${t##*/} $(sed 's/^.*) //' $t/stat 2>/dev/null | awk '{print $12+$13}') $(cat $t/comm 2>/dev/null | tr ' ' _)"; done >> $1; }
 cpureport() { awk -v F=$3 -v HZ=$(getconf CLK_TCK) 'NR==FNR{a[$1]=$2; next} {d=$2-a[$1]; if (d>0) print sprintf("%8.2f ms/frame  %s %s", d*1000/HZ/F, $1, $3)}' $1 $2 | sort -rn | head -12; }
 mark() { tail -c +$((pos+1)) $R/run.log | grep -q -E "$1"; }
 while :; do

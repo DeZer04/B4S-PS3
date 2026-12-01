@@ -4,7 +4,7 @@
 # Usage (root): hook_thread_perf.sh PID OUT TAG
 PID=$1; OUT=$2; TAG=$3
 P=$(ls /usr/lib/linux-tools/*/perf | head -1)
-snap() { for t in /proc/$PID/task/*; do echo "${t##*/} $(awk '{print $14+$15}' $t/stat 2>/dev/null)"; done | sort; }
+snap() { for t in /proc/$PID/task/*; do echo "${t##*/} $(sed 's/^.*) //' $t/stat 2>/dev/null | awk '{print $12+$13}')"; done | sort; }
 snap > /tmp/tp0_$TAG; sleep 3; snap > /tmp/tp1_$TAG
 TOP=$(join /tmp/tp0_$TAG /tmp/tp1_$TAG | awk '{print $3-$2, $1}' | sort -rn | head -3 | awk '{print $2}')
 : > $OUT/tperf_$TAG.txt

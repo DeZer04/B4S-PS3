@@ -18,7 +18,9 @@
 # without flips, MemAvailable < X6_MEM_MIN_KB (512000) or battery temp > X6_BAT_MAX (450 = 45.0 C), checked every
 # second on the route, every 10 s in the warm-up and around every segment (review R28.2). freq.txt also logs the
 # battery and two CPU thermal zones (types in thermal_zones.txt). taskset -a runs whenever the mask or the slot
-# mask changes, so no segment inherits the previous one's worker pinning (R28.7). The < 50 % flips rule compares
+# mask changes, so no segment inherits the previous one's worker pinning (R28.7); the slot workers are re-pinned
+# after the 4-s settle and a segment is INVALID if any slot worker is outside the slot mask at its end (R32: new
+# workers pin themselves to PS3RECOMP_SPU_TASK_CPUS, not to the segment's mask). The < 50 % flips rule compares
 # with the previous valid segment of the same mode and mask (R28.6). Host side: tools/x6_abhost.sh.
 P=${X6_P:-/data/local/tmp/b4s/ps3}; R=$P/run; TAG=${1:-ab}; SEG=${2:-30}; SEGS=$3; WARM=${4:-300}; GAP=${GAP:-10}
 OUT=$R/ab_$TAG; mkdir -p $OUT; PADF=$R/pad.txt; : > $PADF
@@ -31,6 +33,21 @@ export PS3RECOMP_SPU_TASK_SLOTS_CTL=$CTL PS3RECOMP_SPU_XFLOAT_CTL=$XCTL PS3_AUDI
 lowspace() { set -- $(df -k ${X6_DATA:-/data} | tail -n 1); [ "$4" -lt 250000 ]; }
 bigok() { case "$1" in *4*|*5*|*6*|*7*) return 0;; esac; return 1; }   # a CPU list that allows an A78
 BATF=/sys/class/power_supply/battery/temp; Z1=${X6_TZ1:-27}; Z2=${X6_TZ2:-67}
+masklist() {   # hex CPU mask -> the kernel's Cpus_allowed_list form, e.g. 70 -> 4-6, f0 -> 4-7, 7f -> 0-6
+  m=$((16#$1)); out=""; i=0
+  while [ $i -lt 8 ]; do
+    if [ $(( (m >> i) & 1 )) = 1 ]; then
+      j=$i; while [ $((j + 1)) -lt 8 ] && [ $(( (m >> (j + 1)) & 1 )) = 1 ]; do j=$((j + 1)); done
+      if [ $j -gt $i ]; then r="$i-$j"; else r="$i"; fi; out="${out:+$out,}$r"; i=$((j + 1))
+    else i=$((i + 1)); fi
+  done
+  echo $out
+}
+repin() { [ -n "$1" ] || return 0; for t in /proc/$G/task/*; do case "$(cat $t/comm 2>/dev/null)" in spuslot*) taskset -p $1 ${t##*/} > /dev/null 2>&1;; esac; done; }
+strays() {   # slot workers whose Cpus_allowed_list is not $1 (review R32): prints tid:list for each
+  for t in /proc/$G/task/*; do case "$(cat $t/comm 2>/dev/null)" in spuslot*)
+    a=$(grep Cpus_allowed_list $t/status 2>/dev/null | cut -f2); [ -z "$a" ] || [ "$a" = "$1" ] || echo "${t##*/}:$a";; esac; done
+}
 unsafe() {   # prints the reason and returns 0 when the phone must not go on (review R28.2)
   ma=$(grep MemAvailable /proc/meminfo | tr -s ' ' | cut -d' ' -f2); bt=$(cat $BATF 2>/dev/null); bt=${bt:-0}
   [ "${ma:-0}" -lt ${X6_MEM_MIN_KB:-512000} ] && { echo "MemAvailable ${ma} kB < ${X6_MEM_MIN_KB:-512000}"; return 0; }
@@ -135,13 +152,19 @@ if [ $INB = 1 ]; then
     if [ "$mask" != "0f" ] && [ -n "$wallowed" ] && ! bigok "$wallowed"; then echo "abort: cpu4-7 not allowed for a slot worker (Cpus_allowed_list $wallowed)"; break; fi
     sleep 4
     kill -0 $G 2>/dev/null || { echo "game gone before segment $i"; break; }
+    # Slot workers retire after 2 s idle, and new ones pin themselves to PS3RECOMP_SPU_TASK_CPUS, not to this
+    # segment's slot mask (review R32): re-pin after the settle, and check again before the closing snapshot.
+    exp=""; stray=""
+    if [ -n "$slotmask" ]; then exp=$(masklist $slotmask); repin $slotmask; fi
     snap $D 0
     sleep $SEG
+    [ -n "$exp" ] && stray=$(strays "$exp" | tr '\n' ' ')
     snap $D 1
     c0=$(grep -o "c0=[0-9]*" $D/info | cut -d= -f2); c1=$(grep -o "c1=[0-9]*" $D/info | cut -d= -f2)
     r0=$(grep -o "r0=[0-9]*" $D/info | cut -d= -f2); r1=$(grep -o "r1=[0-9]*" $D/info | cut -d= -f2)
     fl=$((c1 - c0))
-    if [ $((r1 - r0)) -gt 0 ]; then echo "FIFO resync x$((r1 - r0))" > $D/INVALID
+    if [ -n "$stray" ]; then echo "slot worker(s) outside $exp: $stray" > $D/INVALID
+    elif [ $((r1 - r0)) -gt 0 ]; then echo "FIFO resync x$((r1 - r0))" > $D/INVALID
     elif [ $fl -eq 0 ]; then echo "no flips" > $D/INVALID
     else
       pf=$(cat $OUT/.flips_${mode}_$mask 2>/dev/null); pf=${pf:-0}   # previous valid segment, same mode and mask

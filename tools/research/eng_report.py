@@ -5,6 +5,10 @@
   eng_report.py --ab DIR... -- DIR...   median/min/max of the key numbers for arm A and arm B
 
 Snapshot line: tid utime stime minflt majflt last_cpu vol invol run_ns wait_ns comm (ticks, counts, ns).
+Snapshots with a "STATFMT 2" line parse /proc/*/stat after the last ')'. Older snapshots split it on blanks,
+which shifts every field when a thread name has a space (research/thread-names: "ppu main", "rsx frame"); for
+those, when such names are present, CPU comes from schedstat's run time (exact, but no user/sys split) and the
+report says so (review R34).
 Thread categories come from run.log ("[THREAD n] host thread started ... hosttid=T") and the PPU thread
 names, from comm when the engine names its threads, and else from the per-thread CPU shape (the SPURS pool
 threads are the many similar ones that are not PPU threads). Main = the thread whose tid is the pid.
@@ -14,13 +18,19 @@ import gzip, os, re, statistics, sys
 HZ = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
 
 
+STATFMT = {}   # snapshot path -> 2 (parsed after the last ')') or 1 (blank split)
+
+
 def snap(p):
     up, proc, th = 0.0, None, {}
+    STATFMT[p] = 1
     for line in open(p, errors="replace"):
         f = line.split()
         if not f:
             continue
-        if f[0] == "UPTIME":
+        if f[0] == "STATFMT":
+            STATFMT[p] = int(f[1])
+        elif f[0] == "UPTIME":
             up = float(f[1])
         elif f[0] == "PROC":
             proc = [int(x) for x in f[1:5]]
@@ -67,6 +77,14 @@ def analyse(d):
     u0, p0, t0 = snap(os.path.join(d, "cpu0.txt"))
     u1, p1, t1 = snap(os.path.join(d, "cpu1.txt"))
     k = 1000.0 / HZ / flips
+    spaced = any(c["comm"].startswith(("ppu_", "rsx_", "raw_")) for c in t1.values())
+    schedcpu = STATFMT.get(os.path.join(d, "cpu1.txt"), 1) < 2 and spaced
+    if schedcpu:   # blank-split stat lines with spaced names are wrong: use schedstat run time, all as "user"
+        for t in (t0, t1):
+            for c in t.values():
+                c["ut"], c["st"] = c["run"] * HZ / 1e9, 0
+        p0 = [sum(c["ut"] for c in t0.values()), 0, p0[2] if p0 else 0, 0]
+        p1 = [sum(c["ut"] for c in t1.values()), 0, p1[2] if p1 else 0, 0]
     rows = []
     for tid, b in t1.items():
         a = t0.get(tid, dict(ut=0, st=0, minf=0, majf=0, vol=0, inv=0, run=0, wait=0))
@@ -104,7 +122,7 @@ def analyse(d):
         for key in ("ut", "st", "minf", "majf", "vol", "inv", "wait"):
             c[key] += r[key]
     proc = dict(ut=(p1[0] - p0[0]) * k, st=(p1[1] - p0[1]) * k, minf=(p1[2] - p0[2]) / flips)
-    return dict(dir=d, fps=fps, flips=flips, tpf=tpf, proc=proc, cats=cats, rows=rows)
+    return dict(dir=d, fps=fps, flips=flips, tpf=tpf, proc=proc, cats=cats, rows=rows, schedcpu=schedcpu)
 
 
 def show(x):
@@ -216,6 +234,9 @@ def table(dirs):
             pool["ut"] + pool["st"], pool["inv"], pool["wait"], main["ut"] + main["st"], main["wait"], o[0], o[1], x["tpf"],
             "  INVALID" if inval else ""))
     print("(ms CPU per frame; p.inv = pool involuntary switches/frame; rqw = run-queue wait ms/frame; t/f = SPU tasks/frame)")
+    if any(analyse(d)["schedcpu"] for d in dirs):
+        print("(CPU from schedstat run time: these snapshots split /proc/*/stat on blanks and the thread names have "
+              "spaces, so utime/stime are unusable; sys shows 0; review R34)")
     ex = [(os.path.basename(d.rstrip("/"))[:24], extras(d, analyse(d)["flips"])) for d in dirs]
     if any(e for _, e in ex):
         print("%-24s %7s %7s %6s %6s %7s %6s %6s %7s %7s %7s %6s %7s" % ("segment", "aud.b/s", "aud.nz/s", "nonfin", "clip",

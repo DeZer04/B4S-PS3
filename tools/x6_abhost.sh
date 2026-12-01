@@ -8,6 +8,15 @@
 #   x6_abhost.sh SERIAL tests                         step 0: t_slots and t_xf on the phone (seconds, no root)
 #   x6_abhost.sh SERIAL run TAG SEG_S "SEGS" [WARM_S] wait for cool, run x6_abrun.sh, follow, pull, report
 #   x6_abhost.sh SERIAL clean                         remove the binary, the tests, the scripts and the run dir
+#   x6_abhost.sh SERIAL gate                          only the phone-state gate below (read-only)
+#
+# The phone-state gate (review R31), read-only: the phone is awake (dumpsys power mWakefulness=Awake), no keyguard
+# or dream is showing (every keyguard field found in dumpsys window / activity is false, and at least one is
+# found), and the resumed activity belongs to the default home launcher (cmd package resolve-activity HOME). It
+# runs before push, tests and run, on every pass of the cool-down loop and every 30 s while a run is followed.
+# When it fails, or the state cannot be parsed, the script stops (during a run it first stops x6_abrun.sh and
+# the game: TERM, then KILL) and leaves the rest to the user. It never sends a key, a tap, a wake, an unlock, a
+# settings change or a screencap, and x6_boot.sh / x6pad.sh are never part of this session.
 #
 # run: PHONE_ENV="X6_BIN=... PS3RECOMP_SPU_TASK_CPUS=4-7 SLOT_MASK=f0" is passed to x6_abrun.sh. Before starting
 # it waits (at most COOL_MAX_MIN, default 30) until cpu4 scaling_max_freq >= 2.3 GHz, the CPU zone < 45 C and the
@@ -31,15 +40,36 @@ state() {
   sh_ 'echo "memavail_kb=$(grep MemAvailable /proc/meminfo | tr -s " " | cut -d" " -f2) swap_used_kb=$(( $(grep SwapTotal /proc/meminfo | tr -s " " | cut -d" " -f2) - $(grep SwapFree /proc/meminfo | tr -s " " | cut -d" " -f2) )) data_free_kb=$(df -k /data | tail -n 1 | tr -s " " | cut -d" " -f4) bat=$(cat /sys/class/power_supply/battery/temp) bat_status=$(cat /sys/class/power_supply/battery/status) cap=$(cat /sys/class/power_supply/battery/capacity) cpu4max=$(cat /sys/devices/system/cpu/cpu4/cpufreq/scaling_max_freq) tz27=$(cat /sys/class/thermal/thermal_zone27/temp) tz67=$(cat /sys/class/thermal/thermal_zone67/temp)"'
 }
 val() { echo "$1" | tr ' ' '\n' | grep "^$2=" | cut -d= -f2; }
+gate() {   # read-only phone-state gate; prints "ok ..." and returns 0, or prints the reason and returns 1
+  g=$(sh_ 'dumpsys power | grep -m 1 "mWakefulness="; dumpsys window | grep -E "mDreamingLockscreen=|isKeyguardShowing=|mShowingLockscreen=|mKeyguardShowing=|KeyguardShowing="; dumpsys activity activities | grep -E "mKeyguardShowing=|mAodShowing=|topResumedActivity|mResumedActivity|ResumedActivity:"; echo "HOME $(cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME | tail -n 1)"')
+  wake=$(echo "$g" | grep -o -m 1 "mWakefulness=[A-Za-z]*" | cut -d= -f2)
+  kg=$(echo "$g" | grep -o -E "(mDreamingLockscreen|isKeyguardShowing|mShowingLockscreen|mKeyguardShowing|KeyguardShowing|mAodShowing)=(true|false)" | sort -u)
+  top=$(echo "$g" | grep -E "topResumedActivity|mResumedActivity|ResumedActivity:" | head -n 1 | grep -o -E "[A-Za-z0-9_.]+/[A-Za-z0-9_.\$]+" | head -n 1)
+  home=$(echo "$g" | grep "^HOME " | cut -d' ' -f2 | grep -E "^[A-Za-z0-9_.]+/")
+  [ -n "$wake" ] || { echo "gate: cannot read the wakefulness (dumpsys power)"; return 1; }
+  [ "$wake" = Awake ] || { echo "gate: the phone is not awake ($wake)"; return 1; }
+  [ -n "$kg" ] || { echo "gate: cannot read the keyguard state"; return 1; }
+  echo "$kg" | grep -q "=true" && { echo "gate: keyguard, dream or AOD showing ($(echo $kg))"; return 1; }
+  [ -n "$top" ] || { echo "gate: cannot read the resumed activity"; return 1; }
+  [ -n "$home" ] || { echo "gate: cannot resolve the home launcher"; return 1; }
+  [ "${top%%/*}" = "${home%%/*}" ] || { echo "gate: $top is in front, not the home launcher ${home%%/*}: the phone is in use"; return 1; }
+  echo "ok: $wake, $(echo $kg), front ${top%%/*} = home"
+}
+needgate() { r=$(gate) || { echo "stop: $r (nothing was sent to the phone; ask the user)"; exit 1; }; echo "$r"; }
 
 case "$CMD" in
+gate)
+  gate; exit $?
+  ;;
 check)
+  echo "gate: $(gate)"
   echo "apps running: $(apps | tr '\n' ' ')"
   echo "state: $(state)"
   echo "shell cgroup: $(sh_ 'cat /proc/self/cgroup | tr "\n" " "; grep Cpus_allowed_list /proc/self/status')"
   echo "foreground: $(sh_ 'dumpsys window | grep -m1 mCurrentFocus' | sed 's/.*u0 //')"
   ;;
 push)
+  needgate
   MSYS_NO_PATHCONV=1 $A -s $S push "$HOST_BIN" $P/MyGameRecomp.x6 > /dev/null || exit 1
   MSYS_NO_PATHCONV=1 $A -s $S push "$TOOLS/x6_abrun.sh" $P/x6_abrun.sh > /dev/null || exit 1
   MSYS_NO_PATHCONV=1 $A -s $S push "$HOST_TESTS/t_slots" "$HOST_TESTS/t_xf" $P/ > /dev/null || exit 1
@@ -47,18 +77,22 @@ push)
   [ "$(sh_ "md5sum $P/MyGameRecomp.x6" | cut -d' ' -f1)" = "$BIN_MD5" ] && echo "binary md5 ok" || { echo "binary md5 MISMATCH"; exit 1; }
   ;;
 tests)
+  needgate
   for t in t_slots t_xf; do echo "== $t"; sh_ "cd $P && timeout 600 ./$t; echo exit=\$?"; done
   ;;
 run)
   TAG=$1; SEG=$2; SEGS=$3; WARM=${4:-300}; OUT=/f/basara_work/eng_runs/x6_ab_$TAG; mkdir -p $OUT
+  needgate
   a=$(apps); [ -z "$a" ] || { echo "abort: app running: $a"; exit 1; }
   for i in $(seq 1 $(( ${COOL_MAX_MIN:-30} * 2 ))); do
     s=$(state); m=$(val "$s" cpu4max); z=$(val "$s" tz27); b=$(val "$s" bat)
     [ $((i % 4)) = 1 ] && echo "$(date +%H:%M) cooling: $s"
     if [ -n "$m" ] && [ "$m" -ge 2300000 ] && [ "${z:-99999}" -lt 45000 ] && [ "${b:-999}" -lt 400 ]; then cool=1; break; fi
     cool=0; sleep 30
+    r=$(gate) || { echo "$(date +%H:%M) stop in the cool-down: $r (nothing was started)"; exit 1; }
   done
   echo "$(date +%H:%M) start state: $s" | tee $OUT/host_state0.txt
+  needgate | tee -a $OUT/host_state0.txt; [ ${PIPESTATUS[0]} = 0 ] || exit 1
   [ "$cool" = 1 ] || { echo "abort: the phone did not cool within ${COOL_MAX_MIN:-30} min"; exit 1; }
   [ "$(val "$s" memavail_kb)" -ge 2000000 ] || { echo "abort: MemAvailable $(val "$s" memavail_kb) kB < 2 GB"; exit 1; }
   sh_ "dumpsys thermalservice" > $OUT/thermal_before.txt; sh_ "dumpsys battery" > $OUT/battery_before.txt
@@ -66,8 +100,12 @@ run)
   sh_ "cd $R && ${PHONE_ENV:+env $PHONE_ENV} setsid nohup sh $P/x6_abrun.sh $TAG $SEG '$SEGS' $WARM > $R/x6_ab_$TAG.out 2>&1 < /dev/null &"
   sleep 5; echo "$(date +%H:%M) started: $(sh_ "head -n 1 $R/x6_ab_$TAG.out")"
   seen=0; lim=$(( ${RUN_MAX_MIN:-90} * 2 ))
+  stopgame() {   # stops x6_abrun.sh first (it would otherwise go on with the next segment), then the game
+    sh_ "pkill -f 'x6_abru[n].sh $TAG '; G=\$(cat $R/ab_$TAG/pid 2>/dev/null); [ -n \"\$G\" ] && kill -TERM \$G 2>/dev/null; sleep 5; [ -n \"\$G\" ] && kill -9 \$G 2>/dev/null; echo stopped game \$G"
+  }
   for i in $(seq 1 $lim); do
     sleep 30
+    r=$(gate) || { echo "$(date +%H:%M) STOP: $r"; stopgame; echo "gate failed: $r" > $OUT/STOPPED; break; }
     o=$(sh_ "cat $R/x6_ab_$TAG.out")
     n=$(echo "$o" | grep -c -E "phase|milestone|exited|timeout|abort|battle at|segment|game gone|done")
     [ $n -gt $seen ] && { echo "$o" | grep -E "phase|milestone|exited|timeout|abort|battle at|segment|game gone|done" | tail -n $((n - seen)) | sed "s/^/$(date +%H:%M) /"; seen=$n; }

@@ -139,8 +139,8 @@ if os.path.exists(os.path.join(d, "cgroup.txt")):
     print("cgroup/cpuset: " + " | ".join(l.strip() for l in open(os.path.join(d, "cgroup.txt")) if l.strip())[:300])
 
 hdr = ("segment", "fps", "proc", "sys", "main", "m.rqw", "spu", "fiber", "audio", "rsx", "A55%", "A78%", "t/f",
-       "ovf/f", "qw.mean", "qw.max", "qw16/f", "aud.b/s", "aud.nz/s", "0run", "dscan", "c4MHz", "cap")
-print("%-22s %6s %6s %5s %6s %6s %6s %6s %6s %5s %5s %5s %6s %6s %7s %7s %7s %7s %8s %5s %6s %6s %4s" % hdr)
+       "ovf/f", "qw.mean", "qw.max", "qw16/f", "aud.b/s", "aud.nz/s", "0run", "ms/blk", "dscan", "c4MHz", "cap")
+print("%-22s %6s %6s %5s %6s %6s %6s %6s %6s %5s %5s %5s %6s %6s %7s %7s %7s %7s %8s %5s %6s %6s %6s %4s" % hdr)
 segs = []
 for seg in sorted(x for x in os.listdir(d) if x.startswith("seg")):
     S = os.path.join(d, seg)
@@ -213,18 +213,20 @@ for seg in sorted(x for x in os.listdir(d) if x.startswith("seg")):
     ab = sum(int(r["blocks"]) for r in rows) / len(rows) if rows else float("nan")
     anz = sum(int(r["nz_blocks"]) for r in rows) / len(rows) if rows else float("nan")
     zrun = max((int(r.get("zero_run_max", 0)) for r in rows), default=-1)   # longest run of empty blocks (R23)
+    # the audio thread's CPU per filled block (review R33): real time needs <= ~4.3 ms per block (80 % of a core)
+    mpb = cats.get("audio", 0.0) * fps / anz if anz == anz and anz > 0 and cats.get("audio", 0.0) > 0 else float("nan")
     v0, v1 = vm_lines(os.path.join(S, "vmstat0")), vm_lines(os.path.join(S, "vmstat1"))
     dscan = sum(v1.get(x, 0) - v0.get(x, 0) for x in v1 if x.startswith("pgscan_direct"))
     fr = [f for f in freq if u0 <= f[0] <= u1]
     c4 = sum(f[1] for f in fr) / len(fr) / 1000.0 if fr else float("nan")
     capchg = "CHG" if fr and (len(set(f[2] for f in fr)) > 1 or len(set(f[4] for f in fr)) > 1) else "ok"
-    print("%-22s %6.2f %6.1f %5.1f %6.1f %6.2f %6.1f %6.1f %6.1f %5.1f %5.0f %5.0f %6.1f %6.3f %7.1f %7s %7.4f %7.1f %8.1f %5d %6d %6.0f %4s%s" % (
+    print("%-22s %6.2f %6.1f %5.1f %6.1f %6.2f %6.1f %6.1f %6.1f %5.1f %5.0f %5.0f %6.1f %6.3f %7.1f %7s %7.4f %7.1f %8.1f %5d %6.2f %6d %6.0f %4s%s" % (
         seg[:22], fps, proc, psys, cats.get("main", 0), mrq, cats.get("spu", 0), cats.get("fiber", 0), cats.get("audio", 0),
-        cats.get("rsx", 0), busy(range(0, 4)), busy(range(4, 8)), tpf, ovf, qmean, qmax, q16, ab, anz, zrun, dscan, c4, capchg,
+        cats.get("rsx", 0), busy(range(0, 4)), busy(range(4, 8)), tpf, ovf, qmean, qmax, q16, ab, anz, zrun, mpb, dscan, c4, capchg,
         "  INVALID (%s)" % inval if inval else ""))
     m = re.match(r"seg(\d+)_m(\d+)_c([0-9a-fA-F]+)_x(\d)", seg)
     if m and not inval:
-        segs.append((int(m.group(1)), int(m.group(2)), m.group(3), int(m.group(4)), fps, proc, anz, ab, capchg, c4))
+        segs.append((int(m.group(1)), int(m.group(2)), m.group(3), int(m.group(4)), fps, proc, anz, ab, capchg, c4, mpb))
 print("(ms CPU per frame; m.rqw = main run-queue wait ms/frame; t/f = SPU tasks/frame; ovf/f = slot valve per frame;\n"
       " qw = queue wait ms (mean, and the top histogram bucket = the segment max to 2x; qw16/f = waits >= 16 ms per frame); aud = audio port blocks/s, real time 187.5; dscan =\n"
       " direct-reclaim pages; c4MHz = mean cpu4 clock; cap CHG = the cpu4/7 cap changed inside the segment)")
@@ -248,8 +250,11 @@ if len(configs) == 1 and segs:
     print("single-config run (%d valid segment(s)): CHG is information here, not a reason to drop (review R28.3)"
           % len(segs))
     for x in segs:
-        print("  seg %d: fps %.2f, process %.1f ms/frame, audio %.1f blocks/s, cpu4 %.0f MHz, cap %s"
-              % (x[0], x[4], x[5], x[7], x[9], x[8]))
+        print("  seg %d: fps %.2f, process %.1f ms/frame, audio %.1f blocks/s with data (%.1f %%), %.2f ms per block, "
+              "cpu4 %.0f MHz, cap %s" % (x[0], x[4], x[5], x[6], 100.0 * x[6] / 187.5, x[10], x[9], x[8]))
+        if x[6] == x[6] and x[6] < 0.98 * 187.5:
+            print("  -> audio below 98 %%: the fps is an upper bound only, and the audio DSP must become about %.1fx "
+                  "cheaper (%.2f / 4.3 ms per block) for real time (review R33)" % (x[10] / 4.3, x[10]))
 print("\nTime-term fits (INVALID left out; CHG segments dropped, then refitted with the cpu4 clock as a covariate):")
 comparisons = (
     ("6 slots vs pool (exact)", lambda x: x[1] in (0, 6) and x[3] == 0, lambda x: 1 if x[1] == 6 else 0),

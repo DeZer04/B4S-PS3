@@ -34,3 +34,13 @@ X6_DATA=/tmp X6_P=$T X6_DRYRUN_PID=$$ X6_MEM_MIN_KB=999999999 mksh /mnt/f/basara
 echo 470 > $T/battemp
 sed "s#BATF=/sys/class/power_supply/battery/temp#BATF=$T/battemp#" /mnt/f/basara_work/B4S-PS3/tools/x6_abrun.sh > $T/x6_abrun_bat.sh
 X6_DATA=/tmp X6_P=$T X6_DRYRUN_PID=$$ mksh $T/x6_abrun_bat.sh bat 4 "0:ff:0" 2 2>&1 | grep -E "abort" || echo "FAIL: no battery abort"
+# R32: strays()/repin() against a python process with a thread named "spuslot0" (prctl), unpinned at first.
+python3 -c '
+import ctypes, threading, time
+def w():
+    ctypes.CDLL(None).prctl(15, b"spuslot0", 0, 0, 0); time.sleep(20)
+threading.Thread(target=w).start(); time.sleep(20)' & PY=$!
+sleep 1
+sed -n '/^masklist() {/,/^}/p; /^repin() {/p; /^strays() {/,/^}/p' /mnt/f/basara_work/B4S-PS3/tools/x6_abrun.sh > $T/fn.sh
+mksh -c ". $T/fn.sh; G=$PY; e=\$(masklist 70); s=\$(strays \$e); echo \"before repin: \${s:-none} (expect one stray)\"; repin 70; s=\$(strays \$e); echo \"after repin: \${s:-none} (expect none)\""
+kill $PY 2>/dev/null

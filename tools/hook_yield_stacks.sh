@@ -3,7 +3,7 @@
 # Takes 3 gdb snapshots of every thread (bt 14), 1 s apart, and the per-thread CPU over 5 s, into
 # $OUT/yield_$TAG.{bt,cpu}. Usage: hook_yield_stacks.sh PID OUT TAG (run as root).
 PID=$1; OUT=$2; TAG=$3
-snap() { for t in /proc/$PID/task/*; do echo "${t##*/} $(awk '{print $14+$15}' $t/stat 2>/dev/null)"; done | sort; }
+snap() { for t in /proc/$PID/task/*; do echo "${t##*/} $(sed 's/^.*) //' $t/stat 2>/dev/null | awk '{print $12+$13}')"; done | sort; }
 snap > /tmp/y0_$TAG; sleep 5; snap > /tmp/y1_$TAG
 join /tmp/y0_$TAG /tmp/y1_$TAG | awk '{d=$3-$2; if (d>0) print d*10 " ms/s", $1}' | sort -rn | head -40 > $OUT/yield_$TAG.cpu
 : > $OUT/yield_$TAG.bt

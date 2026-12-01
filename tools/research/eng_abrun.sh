@@ -31,9 +31,11 @@ timeout -k 10 -s TERM 1800 $BIN ${ENG_EBOOT:-$HOME/b4s/eboot/EBOOT.elf} > $R/run
 sleep 2; PID=$(pgrep -f "^$BIN " | head -1)
 echo "pid=$PID bin=$BIN seg=$SEG segs=$SEGS env=$*" | tee $OUT/info.txt
 md5sum $BIN | cut -c1-32 >> $OUT/info.txt
-snap() { { echo "UPTIME $(cut -d' ' -f1 /proc/uptime)"; echo "PROC $(awk '{print $14, $15, $10, $12}' /proc/$PID/stat)";
+# /proc/*/stat is parsed after the last ')': thread names with spaces ("ppu main") shift every field of a plain awk
+# split (review R34). STATFMT 2 marks snapshots taken this way.
+snap() { { echo "UPTIME $(cut -d' ' -f1 /proc/uptime)"; echo "STATFMT 2"; echo "PROC $(sed 's/^.*) //' /proc/$PID/stat | awk '{print $12, $13, $8, $10}')";
   for t in /proc/$PID/task/*; do
-    s=$(awk '{print $14, $15, $10, $12, $39}' $t/stat 2>/dev/null) || continue
+    s=$(sed 's/^.*) //' $t/stat 2>/dev/null | awk '{print $12, $13, $8, $10, $37}'); [ -n "$s" ] || continue
     c=$(awk '/^voluntary_ctxt_switches/{v=$2} /^nonvoluntary_ctxt_switches/{n=$2} END{print v, n}' $t/status 2>/dev/null)
     q=$(awk '{print $1, $2}' $t/schedstat 2>/dev/null)
     echo "${t##*/} $s $c $q $(cat $t/comm 2>/dev/null | tr ' ' _)"; done; } > $1; }

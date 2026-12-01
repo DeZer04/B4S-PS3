@@ -4,7 +4,7 @@
 #   perf report -i $OUT/dwarf_$TAG_<tid>.data --no-children --stdio -G
 # so the report does not eat into the measurement window. Usage: hook_dwarf_record.sh PID OUT TAG (root).
 PID=$1; OUT=$2; TAG=$3
-snap() { for t in /proc/$PID/task/*; do echo "${t##*/} $(awk '{print $14+$15}' $t/stat 2>/dev/null)"; done | sort; }
+snap() { for t in /proc/$PID/task/*; do echo "${t##*/} $(sed 's/^.*) //' $t/stat 2>/dev/null | awk '{print $12+$13}')"; done | sort; }
 snap > /tmp/d0_$TAG; sleep 3; snap > /tmp/d1_$TAG
 TIDS=$(join /tmp/d0_$TAG /tmp/d1_$TAG | awk '{print $3-$2, $1}' | sort -rn | head -3 | awk '{print $2}')
 P=$(ls /usr/lib/linux-tools/*/perf | head -1)
