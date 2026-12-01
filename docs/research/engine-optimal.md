@@ -339,6 +339,13 @@ segment). Base binary = the 2026-11-26 local build; variants relink its objects 
 runtime TUs (`eng_variant.sh`), so the lift is byte-identical in both arms. Numbers per frame; vsync cap
 60 fps. Raw data: `F:\basara_work\eng_runs\<tag>` (not in the repo: run logs).
 
+**Scope (REVIEW R12):** every result here is x86, on the **pre-merge** base (the merged TASK patch rewrote
+the same dispatch code; the slots' delta on the merged tree is unmeasured), and `taskset` inside the WSL VM
+is not physical pinning (vCPUs float over the hybrid i5-13400's P and E cores and are shared with other
+sessions). One-boot ABBA cancels linear drift, not random interference or warm-up: the first segments of
+`ab_slots_1`/`ab_sx_1`/`ab_place_1` started at B+20 (later runs at B+60). **Large effects (CPU -20 %,
+the audio thread -55 %, switches → 0) are established; the <= 5 % fps effects are not** (see each item).
+
 ### 10.1 `research/spu-slots`: N run slots instead of a thread per task (`ab_slots_1`) [M]
 
 | segment | host CPUs | scheduler | fps | process CPU | sys | SPU pool | pool invol. switches | pool run-queue wait | main |
@@ -347,26 +354,31 @@ runtime TUs (`eng_variant.sh`), so the lift is byte-identical in both arms. Numb
 | 2 | 16 vCPU | 6 slots | 60.0 | 53.7 | 4.0 | 20.5 | 0 | 0.0 | 10.77 |
 | 3 | 16 vCPU | 6 slots | 60.0 | 54.0 | 4.0 | 20.6 | 0 | 0.0 | 10.80 |
 | 4 | 16 vCPU | pool | 59.5 | 66.4 | 8.4 | 33.4 | 684 | 9.1 | 11.27 |
-| 5 | 4 vCPU (0,2,4,6) | pool | 59.9 | 43.9 | 2.6 | 15.2 | 103 | 85.4 | 9.28 |
+| 5 | 4 vCPU (0,2,4,6), still at the cap | pool | 59.9 | 43.9 | 2.6 | 15.2 | 103 | 85.4 | 9.28 |
 | 6 | 4 vCPU | 6 slots | 58.4 | 43.9 | 2.3 | 14.9 | 62 | 25.3 | 9.41 |
 | 7 | 4 vCPU | 6 slots | 60.0 | 44.0 | 2.1 | 11.7 | 40 | 22.4 | 9.50 |
 | 8 | 4 vCPU | pool | 59.7 | 43.7 | 2.3 | 15.1 | 92 | 84.8 | 9.21 |
 
 SPU tasks per frame stayed at 38-39.4 in every segment (the work is the same).
 
-- **With idle cores (16 vCPU): -21 % process CPU (68.0 → 53.9 ms/frame, medians of the ABBA pairs),
-  -41 % SPU pool CPU, -55 % sys, involuntary switches 700-1200 → 0, main thread -6 %.** The difference
+- **With idle cores (16 vCPU): -21 % process CPU (68.0 → 53.9 ms/frame, medians of the ABBA pairs; -19 %
+  if the warm-up segment 1 is dropped), -41 % SPU pool CPU, -55 % sys, involuntary switches 700-1200 → 0,
+  main thread -6 %.** The difference
   between the pool on 16 and on 4 vCPUs (35 vs 15 ms/frame for the same tasks) is CPU that grows into idle
   cores: yield-spinning, not work.
-- **Core-starved (4 vCPU): no CPU change (43.9 vs 43.9), fps unchanged within noise (59.8 vs 59.2), the
-  tasks' run-queue wait falls from 85 to 22-25 ms/frame** (they wait in the slot queue instead).
+- **4 vCPU (still at the 60 fps cap, so not core-starved): no CPU change (43.9 vs 43.9), the tasks'
+  run-queue wait falls from 85 to 22-25 ms/frame** (they wait in the slot queue instead). Only the 2-vCPU
+  arm (§10.2) has fps as the metric.
 - So the slots remove the spin and the scheduler churn; they do not make the SPU work itself cheaper
   (~15 ms/frame of real job work on this PC).
 - Scheduler counters at the end of the run (`task pool: ... slots=6 direct=43367 queued=234036
   overflow=4 blocks=0`): most tasks were taken by the worker that finished the previous one (no
   hand-off), **no job-runner task ever blocked** in a channel wait or WAIT_SIGNAL, and the stall monitor
-  had to start a task past the limit only 4 times in ~4 minutes of slot segments. So the bounded model fits
-  this workload; the safety valve is there for other titles.
+  had to start a task past the limit only 4 times in ~4 minutes of slot segments (16 and 4 vCPU). **In
+  `ab_sx_1`, whose slot segments include the 2-vCPU arm, it fired 27 times** (`overflow=27` at the end):
+  the valve is time-based and fires more when tasks run longer, which is what the X6 does (REVIEW R13).
+  `research/spu-slots` v2 therefore waits max(stall_ms, 4 x the mean task time) and logs the counters per
+  segment (§10.4).
 - Summary tables: `docs/research/data/ab_slots_1.txt`.
 
 ### 10.2 `research/spu-xfloat` on the audio programs, and the slots when core-starved (`ab_sx_1`) [M]
@@ -394,14 +406,13 @@ Same method; the variant has both changes, the MultiStream programs (`spu_3cf4c9
   45-86 instructions per op (§4) against ~6 for the approximate ones, so a similar or larger cut is
   expected on the X6 [E]. Audio correctness was not checked by ear (no audio device on the headless
   build); RPCS3 ships the same trade as its default.
-- **When core-starved (2 vCPUs) fps finally depends on the scheduler: pool 45.4/46.7, slots 47.3/47.1
-  (ABBA: +1.2 fps, +2.6 %).** The game drifts upward over the run (segment 10, slots, is 49.3), which
-  the ABBA order cancels if linear; the effect is small but consistent. Approximate audio floats add
-  ~+1.1 fps in the one starved pair (9 vs 10, +2.1 %, not repeated).
+- **When core-starved (2 vCPUs): pool 45.4/46.7, slots 47.3/47.1 (one ABBA block: pair differences
+  +1.90 and +0.38 fps, t ≈ 1.5 with n = 2). Not established** (REVIEW R12): same-config 2-vCPU segments
+  span 4.8-6.4 % within one run (segment 10, slots, is 49.3). `ab_v2_1` repeats it with two ABBA blocks
+  and an A/A pair (§10.4). Approximate audio floats: +1.1 fps in this run's one starved pair (9 vs 10).
 - **The main thread waits 7-10 ms per frame in the run queue when starved** (it runs only 7 ms/frame):
   at 47 fps (21.3 ms frame) almost half of the main thread's non-blocked time is waiting for a core
-  behind the audio thread, the pool and nativeFiber. This is the X6 situation (no idle core) and points
-  at placement/priority for the main thread (§10.3).
+  behind the audio thread, the pool and nativeFiber.
 - The main thread also burns less CPU per frame when starved (7.0 vs 10.6 ms): ~3.5 ms of its 16-vCPU
   CPU is spinning/polling that only happens when a core is free.
 
@@ -417,14 +428,16 @@ other thread on vCPU 2; `0,2` = all threads share both. Data: `docs/research/dat
 | 2 vCPU | shared 0,2 | **47.9, 47.3** | 6.9-7.2 | 54 | 7.6 |
 | 2 vCPU | main alone on 0, rest on 2 | **34.6, 33.6** | 0.0 | 98 | 19.0 |
 
-- **Giving the main thread a core of its own makes it worse (-28 % fps when cores are scarce)**, although
-  its run-queue wait drops to zero: the SPU slots, the nativeFiber PPU thread and the audio thread then
-  share one core and the frame waits for them. The frame is bound by the **combined throughput of main +
-  SPU job work + nativeFiber**, not by the main thread alone. For the X6 this means: keep all
-  frame-critical threads together on the A78 cluster, move only what is not frame-critical (audio, minor
-  PPU threads) to the A55s, and do not dedicate an A78 to the main thread.
-- One more starved xfloat pair: exact 45.1 fps vs approximate 49.4/47.9 (+4 to +9 %); with §10.2's
-  pair (+2.1 %) the approximate audio floats are worth ~+2 to +9 % fps when cores are scarce.
+- **On 2 vCPUs, giving the main thread one of the two to itself costs 28 % fps**, although its run-queue
+  wait drops to zero: the SPU slots, nativeFiber and the audio thread then share one core and the frame
+  waits for them. What this shows is narrower than it looks (REVIEW R17): **do not starve the other
+  frame-critical threads (SPU job work, nativeFiber) to give main a core.** It does not show that main
+  should not have an A78 of its own on the X6, where that would leave 3 A78 + 4 A55 for the rest, not one
+  core; the 3-vCPU arm is at the cap and inconclusive. The X6 test (§12) should compare main on cpu7 with
+  slots and nativeFiber on cpu4-6 against all of them on cpu4-7.
+- One more starved xfloat pair: exact 45.1 fps vs approximate 49.4/47.9 (+4 to +9 %). With §10.2's pair
+  (+2.1 %): **the mechanism is solid (the audio thread's CPU halves), the fps magnitude when starved is
+  not (+2 to +9 %, two estimates that disagree by more than either's size).**
 
 ## 11. X6 projection and the 35 fps gate
 
