@@ -339,3 +339,25 @@ SPU tasks per frame stayed at 38-39.4 in every segment (the work is the same).
 - configs to compare: slots 4 on cpu4-7; slots 6 unpinned; slots 4 on cpu4-7 + audio/minor threads on
   cpu0-3; xfloat 1 on the audio programs.
 - Run it as the APK (top-app cgroup) or note the cgroup (`/proc/<pid>/cgroup`), as REVIEW R3.5 asks.
+
+## 9. Candidates, ranked by expected X6 effect
+
+Gains are for the X6 battle (CPU only) relative to the pre-merge run4 profile (298.6 ms CPU/frame, 13.9
+fps). **[M]** = measured here (on x86, this PC); **[E]** = estimated (reasoning in the section named).
+
+| # | Candidate | Expected X6 gain | Cost | Risk | Evidence |
+|---|---|---|---|---|---|
+| 1 | **SPURS run slots** (bounded workers, LIFO hand-off, affinity), `research/spu-slots` | pool 182 → ~40-65 ms/frame (-40 to -47 % process CPU), most of the pool's 86 ms of sys | low (done: one header, ~70 lines of wiring) | medium: a task that polls a queued task waits `stall_ms`; X6 tuning (N, CPUs) open | [M] PC: -21 % process CPU, -41 % pool CPU, involuntary switches → 0; [E] X6 magnitude (§11) |
+| 2 | **PPU VMX lowering**: whole-vector-reversed VRs, FPCR FZ/DN around VMX blocks, NEON for lvlx/lvrx/vperm | nativeFiber thread -30 to -45 %, main -5 % (~8-10 ms/frame) | medium (lifter + `ppu_vmx.h`, re-lift) | medium (NJ/NaN semantics; RPCS3 defaults are approximate too) | [M] ~35 NEON instructions per `vmaddfp` now; VMX helpers > half the VMX thread's visible samples on x86; [E] gain |
+| 3 | **PPU flags and registers as locals** (CR/XER/CTR + dead-flag elimination first, then callee-saved/non-argument GPRs) | main and other PPU threads -10 to -25 % (~5-10 ms/frame) | medium (flags) to high (GPRs: spill/reload around every call and slow path) | medium (ABI assumptions, as XenonRecomp warns) | [M] 124 XER and 48 CR memory updates in a 400-instruction function; [E] gain |
+| 4 | **Approximate SPU xfloat** for the MultiStream audio programs (`research/spu-xfloat`) | see §10.2 | low (done) | low for audio (RPCS3's default) | §10.2 |
+| 5 | Thread placement on the X6 (main, nativeFiber, slots on cpu4-7; audio and minor threads on cpu0-3) | unknown, possibly large: the pool's 4.4x X6/PC ratio vs 2.3x for pinned-busy threads suggests A55 placement | low | low | [E]; needs the phone |
+| 6 | Cheaper `PPU_MM_SNAP` and store checks (one pointer to a struct of memory-model globals; fold the two watch words into one) | PPU -3 to -8 % | low-medium (lifter header) | low | [M] ~10 GOT loads per lifted call, 3 extra loads per store; [E] gain |
+| 7 | futex waits instead of `sched_yield` spins (`ts_lock`, `WrOutMbox`, DMA repeat-poll back-off) | small once the slots are in (their yields already vanished) | low | low | [M] invol. switches 0 with slots |
+| 8 | SPU registers as locals in the SPU lifter | SPU code -10 to -30 % | high | medium | [E] (LS stores alias `ctx->gpr`) |
+| 9 | Approximate xfloat for the job runner/physics | unknown | low (a define per TU) | **high** (`SPU_FLOAT_RZ` broke the game; physics feeds game state) | not tested |
+| 10 | Hot-set TU at -O2/-O3 (+PGO) via weakened symbols | <= 5 % PPU | low-medium | low | [M] static counts; [E] gain |
+| 11 | Native MultiStream DSP in host C | audio -70 % | high | medium | [E] |
+| 12 | Whole-lift -O2/-O3, LTO | <= 5 %, not affordable (RAM) | high | - | rejected |
+| 13 | Native zlib inflate | 0 in battle (loading only) | low | low | [M] no zlib task in the battle log |
+| 14 | A JIT (LLVM, RPCS3-style) | - | very high | - | out of scope for a static recompiler; its techniques are in #1-#3 |
