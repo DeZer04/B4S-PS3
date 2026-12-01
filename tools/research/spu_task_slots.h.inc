@@ -11,16 +11,18 @@
  *    stay hot and look busy to the host scheduler), else on a new worker; with no free slot it is queued.
  *  - A worker that finishes a task takes the next queued one itself (no hand-off) before going idle.
  *  - A task that blocks (a channel wait, WAIT_SIGNAL) gives its slot up for the wait
- *    (spu_task_slots_block_begin/end), so a queued task that would satisfy the wait can run.
+ *    (spu_task_slots_block_begin_on/end_on), so a queued task that would satisfy the wait can run.
  *  - Progress guarantee: a task may also wait by polling memory, which does not give its slot up. If
- *    tasks are queued and no task has finished or blocked for `stall_ms`, a monitor starts one queued
- *    task beyond the limit. So "a task that waits for another can never be queued behind it forever"
- *    still holds; it can only be delayed by stall_ms.
+ *    tasks are queued and no task has finished or blocked for the stall threshold, a monitor starts one
+ *    queued task beyond the limit. The threshold is max(stall_ms, stall_mult x the mean task run time),
+ *    so a slower host (longer tasks) does not trip it by being slow. The monitor sleeps until the
+ *    threshold could next be reached, not on a fixed tick, and not at all while nothing is queued.
  *  - An idle worker spins up to `spin_us` for new work before it sleeps on its own condvar (a targeted
- *    wake, no broadcast), and exits after idle_ms without work.
+ *    wake, no broadcast), and exits after idle_ms without work. Timed waits use CLOCK_MONOTONIC.
  *  - Optional CPU affinity for the workers (e.g. the big cores).
  *
  * Header-only, POSIX only. The caller owns the item memory, as with spu_task_pool.h.
+ * tests/test_spu_task_slots.c drives it directly.
  */
 #ifndef PS3RECOMP_SPU_TASK_SLOTS_H
 #define PS3RECOMP_SPU_TASK_SLOTS_H
@@ -44,6 +46,7 @@ typedef struct spu_slot_item {
     void (*run)(void* arg);
     void* arg;
     struct spu_slot_item* next;
+    uint64_t enq_ns;                 /* when it was queued (for the queue-wait counters) */
 } spu_slot_item;
 
 typedef struct spu_slot_worker {
@@ -56,7 +59,8 @@ typedef struct spu_slot_worker {
 
 typedef struct spu_task_slots {
     pthread_mutex_t mu;
-    pthread_cond_t  mon_cv;
+    pthread_cond_t  mon_cv;          /* CLOCK_MONOTONIC (spu_task_slots_init) */
+    int      inited;
     spu_slot_item*  head;
     spu_slot_item*  tail;
     unsigned queued;
@@ -65,10 +69,13 @@ typedef struct spu_task_slots {
     unsigned threads;
     spu_slot_worker* idle_top;       /* LIFO */
     uint64_t last_progress_ns;       /* a task finished or blocked */
-    unsigned idle_ms, spin_us, stall_ms;
+    uint64_t task_ns_avg;            /* EWMA of task run time (1/8 weight), for the stall threshold */
+    unsigned idle_ms, spin_us, stall_ms, stall_mult;
     size_t   stack_size;
     int      mon_started;
+    /* counters (under mu) */
     unsigned long long tasks, direct, queued_total, overflow, blocks, created, spins_hit;
+    unsigned long long qwait_ns_total, qwait_ns_max;   /* queue wait of dequeued tasks; max since reset */
     unsigned char cpus[1024 / 8];    /* affinity mask; all zero = none */
     int      have_cpus;
 } spu_task_slots;
@@ -78,6 +85,25 @@ static inline uint64_t spu_slots_now_ns(void)
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+static inline struct timespec spu_slots_abs(uint64_t ns)
+{
+    struct timespec t;
+    t.tv_sec = (time_t)(ns / 1000000000ull);
+    t.tv_nsec = (long)(ns % 1000000000ull);
+    return t;
+}
+
+static inline void spu_slots_cond_init(pthread_cond_t* cv)
+{
+    pthread_condattr_t a;
+    pthread_condattr_init(&a);
+#if !defined(__APPLE__)
+    pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
+#endif
+    pthread_cond_init(cv, &a);
+    pthread_condattr_destroy(&a);
 }
 
 static inline void spu_slots_relax(void)
@@ -122,13 +148,36 @@ static inline void spu_slots_pin_self(spu_task_slots* s)
 #endif
 }
 
-/* The worker the current thread is, if it is one (for block_begin/end). */
+/* The worker the current thread is, if it is one (for block_begin/end). Defined by the user of this header. */
 extern __thread spu_slot_worker* spu_slots_self;
 extern __thread spu_task_slots*  spu_slots_self_pool;
+
+/* Defaults; call before the first submit (or let the first submit do it). Caller holds no lock. */
+static inline void spu_task_slots_init(spu_task_slots* s, unsigned slots)
+{
+    pthread_mutex_lock(&s->mu);
+    if (!s->inited) {
+        spu_slots_cond_init(&s->mon_cv);
+        if (!s->slots) s->slots = slots ? slots : 1u;
+        if (!s->idle_ms) s->idle_ms = 2000u;
+        if (!s->stall_ms) s->stall_ms = 4u;
+        if (!s->stall_mult) s->stall_mult = 4u;
+        s->inited = 1;
+    }
+    pthread_mutex_unlock(&s->mu);
+}
+
+/* The stall threshold: max(stall_ms, stall_mult x mean task time). Caller holds mu. */
+static inline uint64_t spu_slots_stall_ns(const spu_task_slots* s)
+{
+    const uint64_t a = (uint64_t)s->stall_ms * 1000000ull, b = (uint64_t)s->stall_mult * s->task_ns_avg;
+    return a > b ? a : b;
+}
 
 static inline void spu_slots_enqueue(spu_task_slots* s, spu_slot_item* it)
 {
     it->next = NULL;
+    it->enq_ns = spu_slots_now_ns();
     if (s->tail) s->tail->next = it; else s->head = it;
     s->tail = it;
     s->queued++;
@@ -138,7 +187,14 @@ static inline void spu_slots_enqueue(spu_task_slots* s, spu_slot_item* it)
 static inline spu_slot_item* spu_slots_dequeue(spu_task_slots* s)
 {
     spu_slot_item* it = s->head;
-    if (it) { s->head = it->next; if (!s->head) s->tail = NULL; s->queued--; }
+    if (it) {
+        s->head = it->next;
+        if (!s->head) s->tail = NULL;
+        s->queued--;
+        const uint64_t w = spu_slots_now_ns() - it->enq_ns;
+        s->qwait_ns_total += w;
+        if (w > s->qwait_ns_max) s->qwait_ns_max = w;
+    }
     return it;
 }
 
@@ -174,6 +230,7 @@ static inline int spu_slots_give(spu_task_slots* s, spu_slot_item* it)
     return 1;
 }
 
+/* Sleeps while nothing is queued; while work is queued, until the stall threshold could be reached. */
 static void* spu_slots_monitor(void* p)
 {
     spu_task_slots* s = (spu_task_slots*)p;
@@ -182,19 +239,22 @@ static void* spu_slots_monitor(void* p)
 #endif
     pthread_mutex_lock(&s->mu);
     for (;;) {
-        struct timespec until;
-        clock_gettime(CLOCK_REALTIME, &until);
-        long add_ns = s->head ? 1000000L : 200000000L;   /* 1 ms while work is queued, else 200 ms */
-        until.tv_nsec += add_ns;
-        if (until.tv_nsec >= 1000000000L) { until.tv_sec++; until.tv_nsec -= 1000000000L; }
-        pthread_cond_timedwait(&s->mon_cv, &s->mu, &until);
-        if (s->head && spu_slots_now_ns() - s->last_progress_ns >= (uint64_t)s->stall_ms * 1000000ull) {
-            spu_slot_item* it = spu_slots_dequeue(s);
-            s->running++;
-            s->overflow++;
-            s->last_progress_ns = spu_slots_now_ns();   /* one extra per stall period */
-            if (!spu_slots_give(s, it)) { s->running--; spu_slots_enqueue(s, it); s->queued_total--; }
+        if (!s->head) {
+            pthread_cond_wait(&s->mon_cv, &s->mu);   /* submit signals when the queue becomes non-empty */
+            continue;
         }
+        const uint64_t due = s->last_progress_ns + spu_slots_stall_ns(s);
+        const uint64_t now = spu_slots_now_ns();
+        if (now < due) {
+            const struct timespec until = spu_slots_abs(due);
+            pthread_cond_timedwait(&s->mon_cv, &s->mu, &until);
+            continue;                                /* re-evaluate: progress may have moved `due` */
+        }
+        spu_slot_item* it = spu_slots_dequeue(s);
+        s->running++;
+        s->overflow++;
+        s->last_progress_ns = now;                   /* at most one extra per stall period */
+        if (!spu_slots_give(s, it)) { s->running--; it->next = s->head; s->head = it; if (!s->tail) s->tail = it; s->queued++; }
     }
     return NULL;
 }
@@ -206,7 +266,7 @@ static void* spu_slots_worker_main(void* p)
     spu_task_slots* s = st.s;
     spu_slot_worker self;
     memset(&self, 0, sizeof self);
-    pthread_cond_init(&self.cv, NULL);
+    spu_slots_cond_init(&self.cv);
     self.id = st.id;
     spu_slots_self = &self;
     spu_slots_self_pool = s;
@@ -216,13 +276,22 @@ static void* spu_slots_worker_main(void* p)
     spu_slots_pin_self(s);
     spu_slot_item* it = st.first;
     for (;;) {
+        const uint64_t t0 = spu_slots_now_ns();
         it->run(it->arg);          /* the run function may free the record `it` lives in */
+        const uint64_t t1 = spu_slots_now_ns();
         pthread_mutex_lock(&s->mu);
-        s->last_progress_ns = spu_slots_now_ns();
+        s->last_progress_ns = t1;
+        s->task_ns_avg = s->task_ns_avg ? s->task_ns_avg - s->task_ns_avg / 8 + (t1 - t0) / 8 : (t1 - t0);
         s->running--;
         if (s->head && s->running < s->slots) {   /* keep the slot: take the next task here */
             s->running++;
             it = spu_slots_dequeue(s);
+            /* and if the limit was raised meanwhile, hand more queued tasks to other workers */
+            while (s->head && s->running < s->slots) {
+                spu_slot_item* more = spu_slots_dequeue(s);
+                s->running++;
+                if (!spu_slots_give(s, more)) { s->running--; more->next = s->head; s->head = more; if (!s->tail) s->tail = more; s->queued++; break; }
+            }
             pthread_mutex_unlock(&s->mu);
             continue;
         }
@@ -242,11 +311,7 @@ static void* spu_slots_worker_main(void* p)
             if (it) continue;
         }
         pthread_mutex_lock(&s->mu);
-        struct timespec until;
-        clock_gettime(CLOCK_REALTIME, &until);
-        until.tv_sec  += (time_t)(s->idle_ms / 1000u);
-        until.tv_nsec += (long)(s->idle_ms % 1000u) * 1000000L;
-        if (until.tv_nsec >= 1000000000L) { until.tv_sec++; until.tv_nsec -= 1000000000L; }
+        const struct timespec until = spu_slots_abs(spu_slots_now_ns() + (uint64_t)s->idle_ms * 1000000ull);
         int timed_out = 0;
         self.sleeping = 1;
         while (!(it = self.job) && !timed_out)
@@ -260,6 +325,8 @@ static void* spu_slots_worker_main(void* p)
             s->threads--;
             pthread_mutex_unlock(&s->mu);
             pthread_cond_destroy(&self.cv);
+            spu_slots_self = NULL;
+            spu_slots_self_pool = NULL;
             return NULL;
         }
         pthread_mutex_unlock(&s->mu);
@@ -270,6 +337,7 @@ static void* spu_slots_worker_main(void* p)
 static inline int spu_task_slots_submit(spu_task_slots* s, spu_slot_item* it, void (*run)(void*), void* arg)
 {
     it->run = run; it->arg = arg; it->next = NULL;
+    if (!s->inited) spu_task_slots_init(s, s->slots);
     pthread_mutex_lock(&s->mu);
     if (!s->mon_started) {
         s->mon_started = 1;
@@ -284,9 +352,11 @@ static inline int spu_task_slots_submit(spu_task_slots* s, spu_slot_item* it, vo
         s->direct++;
         if (!spu_slots_give(s, it)) { s->running--; ok = 0; }
     } else {
-        if (!s->head) s->last_progress_ns = spu_slots_now_ns();   /* the stall clock starts when work starts waiting */
+        if (!s->head) {
+            s->last_progress_ns = spu_slots_now_ns();   /* the stall clock starts when work starts waiting */
+            pthread_cond_signal(&s->mon_cv);             /* the monitor sleeps while the queue is empty */
+        }
         spu_slots_enqueue(s, it);
-        pthread_cond_signal(&s->mon_cv);
     }
     pthread_mutex_unlock(&s->mu);
     return ok;
@@ -302,7 +372,7 @@ static inline void spu_task_slots_block_begin_on(spu_task_slots* s)
     if (s->head && s->running < s->slots) {
         spu_slot_item* it = spu_slots_dequeue(s);
         s->running++;
-        if (!spu_slots_give(s, it)) { s->running--; spu_slots_enqueue(s, it); s->queued_total--; }
+        if (!spu_slots_give(s, it)) { s->running--; it->next = s->head; s->head = it; if (!s->tail) s->tail = it; s->queued++; }
     }
     pthread_mutex_unlock(&s->mu);
 }
@@ -313,6 +383,22 @@ static inline void spu_task_slots_block_end_on(spu_task_slots* s)
     pthread_mutex_lock(&s->mu);
     s->running++;
     pthread_mutex_unlock(&s->mu);
+}
+
+/* One line of counters for a stats file / log; `reset` clears qwait_ns_max. Caller holds no lock. */
+static inline int spu_task_slots_stats(spu_task_slots* s, char* buf, size_t n, int reset)
+{
+    pthread_mutex_lock(&s->mu);
+    const int r = snprintf(buf, n, "tasks=%llu direct=%llu queued=%llu overflow=%llu blocks=%llu spinhits=%llu "
+                           "threads=%u created=%llu slots=%u qwait_us_total=%llu qwait_us_max=%llu task_us_avg=%llu "
+                           "stall_us=%llu\n",
+                           s->tasks, s->direct, s->queued_total, s->overflow, s->blocks, s->spins_hit, s->threads,
+                           s->created, s->slots, s->qwait_ns_total / 1000ull, s->qwait_ns_max / 1000ull,
+                           (unsigned long long)(s->task_ns_avg / 1000ull),
+                           (unsigned long long)(spu_slots_stall_ns(s) / 1000ull));
+    if (reset) s->qwait_ns_max = 0;
+    pthread_mutex_unlock(&s->mu);
+    return r;
 }
 #endif /* !_WIN32 */
 
