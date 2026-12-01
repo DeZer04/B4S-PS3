@@ -158,8 +158,18 @@ host along with the sources. `engine/keys/*.local.*` is in `.gitignore`; never c
 
 ## Legal
 
-- `engine/` is ps3recomp, MIT (`engine/LICENSE`); our changes are under the same licence.
-  `third_party/sdl2null` uses the SDL2 headers (zlib licence). The SDL Java glue in `android-app` is SDL2's (zlib).
+- **Licences.** Our own code and material (`port/`, `tools/`, `android-app/` apart from SDL2's Java glue,
+  `third_party/sdl2null/sdl2_null.c`, `docs/` and the other top-level files) are under the MIT licence in
+  [`LICENSE`](LICENSE), Copyright (c) 2026 DeZer04. That licence does not override any third-party or
+  upstream licence; each of these keeps its own:
+  - `engine/` is a fork of ps3recomp and keeps upstream's MIT licence and copyright (`engine/LICENSE`); our
+    changes to it are under the same terms. Its vendored parts keep their own licences (for example
+    `engine/third_party/at3_standalone`, LGPL-2.1, and `engine/third_party/smaa`, MIT).
+  - `third_party/libadrenotools/` (main and the `android/*` branches) is BSD-2-Clause (its `LICENSE` files).
+  - `third_party/sdl2null/` uses the SDL2 headers (zlib, `SDL2-LICENSE.txt`); the SDL Java glue in
+    `android-app/` (`org/libsdl/app`) is SDL2's (zlib).
+  - FFmpeg (LGPL-2.1 or later), used for the movies on the `android/ffmpeg` branch, is fetched and built by
+    `third_party/ffmpeg/fetch_and_build.sh`, not vendored, and loaded at run time.
 - No RPCS3 code (GPL) is in this repository. RPCS3 was used only as a reference for facts (structure
   offsets, behaviour) and as an emulator for comparison.
 - This repository contains no game code or data and nothing derived from the game or from Sony firmware:
