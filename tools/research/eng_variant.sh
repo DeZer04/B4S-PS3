@@ -38,7 +38,7 @@ if [ -n "$EXTRA_TUS" ]; then
 fi
 for t in $tus; do
   line=$(grep -F -- "-c $ORIG/$t" $CMDS | head -1)
-  [ -n "$line" ] || { echo "no compile command for $t"; exit 1; }
+  [ -n "$line" ] || { echo "skip $t (not in this build)"; continue; }
   obj=$(echo "$line" | grep -o -- "-o [^ ]*" | cut -c4-)
   out=$V/obj/$(basename $obj)
   cmd=$(echo "$line" | sed -e "s# -o [^ ]*# -o $out#" -e "s#-c $ORIG/$t#-c $V/src/$t#" -e "s#-I$ORIG/#-I$V/src/#g" -e "s# -MD -MT [^ ]* -MF [^ ]*##")
