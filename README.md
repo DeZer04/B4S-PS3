@@ -14,10 +14,12 @@ open question; see `docs/research/engine-optimal.md` for the engine research and
 ## Status (2026-12-01)
 
 - PC (WSL x86-64, null RSX, `PS3_RSX_NULL_NODRAW=1`): boots, plays the opening movie, reaches battle;
-  battle runs at the 60 fps vsync cap. Locked whole-process CPU on `<build-host>`: ~74 ms/frame after
-  the merged perf patches (81.8 before).
-- Poco X6, CPU only (no RSX drawing): battle st020 at 16.2 fps, 298.6 ms CPU/frame (build from before
-  the merged perf patches, lift at -O1).
+  battle runs at the 60 fps vsync cap. Locked whole-process CPU on `<build-host>`, battle st021 with
+  patch+DLC: 81.8 ms/frame base, 74.2 with the PPU patch alone (A/B); the fully merged build has not been
+  measured yet.
+- Poco X6, CPU only (no RSX drawing): battle st020 (no patch/DLC) at 13.9-14.9 fps, ~295 ms CPU/frame
+  (build from before the merged perf patches, lift at -O1). The 16.2 fps reported on 2026-11-30 divided
+  by 60 s instead of the real 70 s window.
 - RSX on Android (Vulkan backend + Turnip) is being built in `android-app/` (agent APK3, unfinished).
 
 ## Layout

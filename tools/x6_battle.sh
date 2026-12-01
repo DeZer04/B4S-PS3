@@ -6,7 +6,8 @@
 # milestone file opens -- screen timings differ from the PC, file loads do not. Phases follow the PC run:
 #   op_01.pam -> START; -> O O until cs-bg_00.pam; -> START O O until evp038_20.pam; -> START until system_019;
 #   -> O O DOWN O O O START until system_020; -> START until m018.arc; -> O until st018.arc; -> O until ar_cmn.arc.
-# Battle starts at the first battle voice (sound/voice/v[34]_h_0). Measured window: B+20 .. B+80.
+# Battle starts at the first battle voice (sound/voice/v[34]_h_0). Measured window: from the 4th to the 16th 5-s
+# flips sample after B (B+20 .. ~B+90: the snapshots inside it add time), fps over its measured length.
 P=/data/local/tmp/b4s/ps3; R=$P/run; TAG=${1:-x6}; GAP=${GAP:-10}; OUT=$R/battle_$TAG
 mkdir -p $OUT; PADF=$R/pad.txt; : > $PADF
 export PS3_VFS_ROOT=/sdcard/PS3/games/BLJM61248 PS3_DEV_FLASH=$P/dev_flash PS3_HDD0_ROOT=$R/hdd0 PS3_HDD1_ROOT=$R/hdd1
@@ -65,13 +66,16 @@ if [ $TB != 0 ]; then
   for i in $(seq 1 16); do
     sleep 5; echo "$(( $(date +%s) - T0 )) $(grep -c SetPrepareFlip $R/run.log)" >> $OUT/flips.txt
     case $i in
-      4) c0=$(grep -c SetPrepareFlip $R/run.log); cpusnap $OUT/cpu0.txt; thermal window_start; date +%s > $OUT/w0 ;;
-      5) top -H -b -n 1 -m 25 -p $G > $OUT/top.txt 2>&1 ;;
+      4) c0=$(grep -c SetPrepareFlip $R/run.log); u0=$(cut -d' ' -f1 /proc/uptime); cpusnap $OUT/cpu0.txt; thermal window_start; date +%s > $OUT/w0 ;;
       10) thermal window_mid; grep -c SetPrepareFlip $R/run.log > $OUT/cmid ;;
     esac
   done
-  c1=$(grep -c SetPrepareFlip $R/run.log); cpusnap $OUT/cpu1.txt; thermal window_end; date +%s > $OUT/w1
-  echo "battle=$TB flips[B+20..B+80]=$((c1 - c0)) fps=$(( (c1 - c0) * 100 / 60 ))e-2" | tee $OUT/result.txt
+  c1=$(grep -c SetPrepareFlip $R/run.log); u1=$(cut -d' ' -f1 /proc/uptime); cpusnap $OUT/cpu1.txt; thermal window_end; date +%s > $OUT/w1
+  top -H -b -n 1 -m 25 -p $G > $OUT/top.txt 2>&1   # after the window: it costs seconds on the phone
+  # fps from the flips between the two counts and the uptime (10 ms) between them. The window is not 60 s:
+  # cpusnap and thermal take 6-8 s on the phone (REVIEW R1; the 2026-11-30 runs reported 16.2/16.9 for 13.9/14.9).
+  cs=$(( ${u1%.*}${u1#*.} - ${u0%.*}${u0#*.} ))
+  echo "battle=$TB flips=$((c1 - c0)) window=$(printf %d.%02d $((cs / 100)) $((cs % 100)))s fps=$(( (c1 - c0) * 10000 / cs ))e-2 (from u0=$u0 u1=$u1)" | tee $OUT/result.txt
 fi
 kill -INT $G 2>/dev/null; sleep 5; kill -9 $G 2>/dev/null
 cp $R/run.log $OUT/run.log

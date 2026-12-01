@@ -1,0 +1,67 @@
+#!/bin/bash
+# Local battle measurement for engine A/B (WSL on this PC; derived from tools/wsl_battle_profile.sh).
+#   eng_battle.sh TAG BINARY [CPUS|-] [PERF=1] [VAR=value ...]
+# CPUS: a taskset CPU list (e.g. 0,2,4,6) to run the game on fewer cores, "-" for all.
+# Boots into battle with the same closed-loop input, then measures [B+20, B+80]: flips (fps), and per thread
+# utime, stime, voluntary and involuntary context switches, as ms (or count) per frame. PERF=1 adds a 20 s
+# perf record (cpu-clock, no call graph) at B+25 and per-thread symbol reports.
+# Output: /mnt/f/basara_work/eng_runs/TAG/. Run dir: ~/eng/run (see eng_setup_local.sh).
+TAG=$1; BIN=$2; CPUS=${3:--}; shift 3
+E=$HOME/eng; R=$E/run; PADF=$R/pad.txt; OUT=/mnt/f/basara_work/eng_runs/$TAG
+TOOLS=$(cd "$(dirname "$0")/.." && pwd)
+mkdir -p $OUT
+PERF=0; envs=()
+for kv in "$@"; do case "$kv" in PERF=1) PERF=1;; *) envs+=("$kv");; esac; done
+MENU=$(cat $TOOLS/pad_to_battle_st018.txt | tr ',' '\n' | awk -F: '$1<=300' | paste -sd,)
+: > $PADF
+export PS3_VFS_ROOT=/mnt/f/basara_work/ps3/disc/BLJM61248 PS3_DEV_FLASH=/mnt/f/basara_work/ps3/rpcs3/dev_flash
+export PS3_HDD0_ROOT=$R/hdd0 PS3_HDD1_ROOT=$R/hdd1 PS3_TITLE=BLJM61248
+export PAD_ALWAYS_CHANGE=1 PAD_SCRIPT="$MENU" PAD_FILE=$PADF PS3_RSX_NULL_NODRAW=1 PS3_VERBOSE=0 PS3RECOMP_SPU_TASK_POOL=1
+for kv in "${envs[@]}"; do export "$kv"; done
+cd $R; ulimit -c 0
+PIN=""; [ "$CPUS" != "-" ] && PIN="taskset -c $CPUS"
+$PIN timeout -s INT 900 $BIN $HOME/b4s/eboot/EBOOT.elf > $R/run.log 2>&1 &
+sleep 2; PID=$(pgrep -f "^$BIN " | head -1); [ -n "$PID" ] || PID=$(pgrep -f "$BIN" | head -1)
+echo "pid=$PID bin=$BIN cpus=$CPUS env=${envs[*]}" | tee $OUT/info.txt
+md5sum $BIN | cut -c1-32 >> $OUT/info.txt
+T0=$(date +%s); TS=0; TL=0; TB=0; last=0; n=0
+# One line per thread: tid utime stime minflt majflt last_cpu vol_cs invol_cs run_ns wait_ns comm
+# (stat fields 14 15 10 12 39; status ctxt switches; schedstat: on-cpu ns, run-queue wait ns).
+snap() { { echo "UPTIME $(cut -d' ' -f1 /proc/uptime)"; echo "PROC $(awk '{print $14, $15, $10, $12}' /proc/$PID/stat)";
+  for t in /proc/$PID/task/*; do
+    s=$(awk '{print $14, $15, $10, $12, $39}' $t/stat 2>/dev/null) || continue
+    c=$(awk '/^voluntary_ctxt_switches/{v=$2} /^nonvoluntary_ctxt_switches/{n=$2} END{print v, n}' $t/status 2>/dev/null)
+    q=$(awk '{print $1, $2}' $t/schedstat 2>/dev/null)
+    echo "${t##*/} $s $c $q $(cat $t/comm 2>/dev/null | tr ' ' _)"; done; } > $1; }
+while :; do
+  now=$(( $(date +%s) - T0 ))
+  kill -0 $PID 2>/dev/null || { echo "t=$now process gone" | tee -a $OUT/info.txt; break; }
+  [ $now -gt 880 ] && { echo "timeout: stage=$TS load=$TL battle=$TB" | tee -a $OUT/info.txt; break; }
+  [ $TS = 0 ] && grep -q -E "/st/st0[0-9][0-9]/st0[0-9][0-9]\.arc" $R/run.log && { TS=$now; echo "t=$now stage $(grep -o -E 'st0[0-9][0-9]\.arc' $R/run.log | head -1)"; }
+  [ $TL = 0 ] && [ $TS != 0 ] && grep -q "ar_cmn.arc" $R/run.log && { TL=$now; echo "t=$now battle data"; }
+  [ $TL != 0 ] && grep -q -E "sound/voice/v[34]_h_0" $R/run.log && { TB=$now; echo "t=$now battle started"; break; }
+  if [ $TL = 0 ] && [ $now -ge 360 ] && [ ! -s $PADF ] && [ $((now-last)) -ge 8 ]; then
+    if [ $TS = 0 ]; then m=$([ $((n%2)) = 0 ] && echo 0x2000 || echo 0x0008); else m=0x2000; fi
+    echo $m > $PADF; last=$now; n=$((n+1))
+  fi
+  sleep 1
+done
+if [ $TB != 0 ]; then
+  sleep 20
+  c0=$(grep -c "SetPrepareFlip" $R/run.log); u0=$(cut -d" " -f1 /proc/uptime); snap $OUT/cpu0.txt
+  if [ $PERF = 1 ]; then
+    sleep 5; perf record -e cpu-clock -F 999 -p $PID -o $R/perf.data -- sleep 20 > /dev/null 2>&1; sleep 35
+  else sleep 60; fi
+  c1=$(grep -c "SetPrepareFlip" $R/run.log); u1=$(cut -d" " -f1 /proc/uptime); snap $OUT/cpu1.txt
+  echo "TAG=$TAG stage=$TS load=$TL battle=$TB flips=$((c1-c0)) window=$(awk -v a=$u0 -v b=$u1 'BEGIN{printf "%.2f", b-a}')s fps=$(awk -v a=$c0 -v b=$c1 -v x=$u0 -v y=$u1 'BEGIN{printf "%.2f", (b-a)/(y-x)}')" | tee $OUT/result.txt
+fi
+kill -INT $PID 2>/dev/null; sleep 4; kill -9 $PID 2>/dev/null
+grep -E "task pool:|error|ERROR|FATAL|signal" $R/run.log | tail -20 > $OUT/log_tail.txt
+gzip -c $R/run.log > $OUT/run.log.gz
+if [ $PERF = 1 ] && [ -f $R/perf.data ]; then
+  perf report -i $R/perf.data --no-children --sort pid,sym --stdio 2>/dev/null | grep "%" | grep -v "^#" | head -300 > $OUT/perf_pid_sym.txt
+  perf report -i $R/perf.data --no-children --sort sym --stdio 2>/dev/null | grep "%" | grep -v "^#" | head -120 > $OUT/perf_sym.txt
+  perf report -i $R/perf.data --no-children --sort pid --stdio 2>/dev/null | grep "%" | grep -v "^#" | head -60 > $OUT/perf_pid.txt
+  rm -f $R/perf.data
+fi
+[ -f $OUT/cpu1.txt ] && python3 $TOOLS/research/eng_report.py $OUT | tee $OUT/report.txt

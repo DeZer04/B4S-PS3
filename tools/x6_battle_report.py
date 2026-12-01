@@ -21,7 +21,15 @@ def snap(p):
 
 
 res = open(os.path.join(d, "result.txt")).read()
-flips = int(re.search(r"flips\[[^]]*\]=(\d+)", res).group(1))
+flips = int(re.search(r"flips(?:\[[^]]*\])?=(\d+)", res).group(1))
+# The window length: result.txt of runs after REVIEW R1 has it; older runs (2026-11-30) divided by a fixed 60 s
+# although the window was 68-70 s, so take it from flips.txt (entries 4 and 16, the c0 and c1 points).
+m = re.search(r"window=([0-9.]+)s", res)
+if m:
+    window = float(m.group(1))
+else:
+    ft = [l.split() for l in open(os.path.join(d, "flips.txt")) if l.strip()]
+    window = float(int(ft[15][0]) - int(ft[3][0])) if len(ft) >= 16 else 60.0
 c0, c1 = snap(os.path.join(d, "cpu0.txt")), snap(os.path.join(d, "cpu1.txt"))
 
 names, guest = {}, {}
@@ -41,11 +49,21 @@ for tid, (t1, comm) in c1.items():
     dt = t1 - t0
     if dt > 0:
         rows.append((dt * 1000.0 / hz / max(flips, 1), tid, names.get(tid, comm)))
-main_tid = min((t for t in c1 if t != "PROC"), key=int)   # the process's first thread runs ppu_run (PPU main)
+# The main thread (ppu_run) is the one whose tid is the pid. Not the lowest tid: Android's tids wrap at 32768
+# (REVIEW R2). The pid is in x6_battle_<TAG>.out ("pid=N t0=..."), else the run.log's first thread line.
+main_tid = None
+for f in os.listdir(d):
+    if f.startswith("x6_battle") and f.endswith(".out"):
+        mm = re.search(r"pid=(\d+)", open(os.path.join(d, f)).read())
+        if mm: main_tid = mm.group(1)
+if main_tid is None:
+    main_tid = min((t for t in c1 if t != "PROC"), key=int)
+    print("warning: no pid= line; guessing the lowest tid as main")
 rows = [(ms, tid, "main PPU thread" if tid == main_tid else name) for ms, tid, name in rows]
 rows.sort(reverse=True)
 proc = (c1["PROC"][0] - c0["PROC"][0]) * 1000.0 / hz / max(flips, 1)
 print(res.strip())
-print("process total: %.1f ms CPU/frame (%.2f cores at the measured fps)" % (proc, proc * flips / 60.0 / 1000.0))
+print("window %.1f s, fps %.2f" % (window, flips / window))
+print("process total: %.1f ms CPU/frame (%.2f cores at the measured fps)" % (proc, proc * flips / window / 1000.0))
 for ms, tid, name in rows[:16]:
     print("%8.2f ms/frame  tid=%s  %s" % (ms, tid, name))

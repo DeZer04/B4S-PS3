@@ -19,9 +19,16 @@ Labels used below: **[M]** measured (with the source), **[E]** estimated (with t
 
 ## 1. Where the time goes
 
-### 1.1 X6, battle st020, CPU only (run4: 16.2 fps; run3: 16.9 fps) [M]
+### 1.1 X6, battle st020, CPU only (run4: 13.9 fps; run3: 14.9 fps) [M]
 
-Per-thread `utime`/`stime` deltas over the B+20..B+80 window, divided by the flips in it
+Correction (REVIEW R1): `x6_battle.sh` divided the flips by a fixed 60 s, but its own snapshots made the
+window 70 s (run4) and 68 s (run3), so the 2026-11-30 figures 16.2/16.9 fps are really **13.9/14.9 fps**.
+The script now measures the window with `/proc/uptime`. The CPU ms/frame figures stay within ~1.5 %
+(CPU and flips are taken over nearly the same ~70 s). Without rendering, the native port is therefore
+**slower than ARMSX3 with rendering** on the same phone (~20 fps, Osaka).
+
+Per-thread `utime`/`stime` deltas over the measured window (flips B+20..B+90, CPU snapshots a few seconds
+later at each end), divided by the flips in it
 (`tools/research/x6_thread_categories.py recomp/runs/x6_battle_run4 24057`):
 
 | Category | threads | user ms/frame | sys ms/frame | total | share |
@@ -35,7 +42,7 @@ Per-thread `utime`/`stime` deltas over the B+20..B+80 window, divided by the fli
 | other host threads | 14 | 1.8 | 8.2 | 10.0 | 3.3 % |
 | **process** | | **187.0** | **111.6** | **298.6** | |
 
-Run3 (16.9 fps) has the same shape: pool 180.1 (95.1 user + 85.1 sys), audio 30.4, main 24.9, nativeFiber 19.1.
+Run3 (14.9 fps) has the same shape: pool 180.1 (95.1 user + 85.1 sys), audio 30.4, main 24.9, nativeFiber 19.1.
 
 Facts that follow from it:
 
@@ -53,15 +60,15 @@ Facts that follow from it:
    A55s and on cold caches, and each hand-off is a futex wake plus a migration. That is consistent with the
    4.4x ratio (an A55 is ~2-3x slower than an A78 at equal clock) and with the 86 ms/frame of sys time.
    Not proven: there is no per-thread core residency data from the X6 run (queued, section 12).
-4. The main thread is busy only **46 %** of the frame on the X6 (28.3 of 61.7 ms) against ~89 % on `<build-host>`
-   at the 60 fps cap (14.8 of 16.7 ms). On the X6 it spends ~33 ms per frame waiting, mostly on the job
+4. The main thread is busy only **~39 %** of the frame on the X6 (28.3 of 71.9 ms) against ~89 % on `<build-host>`
+   at the 60 fps cap (14.8 of 16.7 ms). On the X6 it spends ~44 ms per frame waiting, mostly on the job
    runner tasks (the game creates ~39 tasks and joins them ~100 times a frame; comment in
    `engine/runtime/spu/spu_workload.c` at `spu_taskset_exit_wake`). **So on the X6 the frame is bound by
    the SPU task latency/throughput, not by PPU code.** At 35 fps (28.6 ms/frame) the main thread's own
    CPU (28.3 ms pre-merge, ~25 ms with the merged PPU patch [E: -11.4 % measured on `<build-host>`]) would also be
    at the limit, so both must drop.
 5. top during the X6 window [M: `x6_battle_run4/top.txt`]: 424 % user, 283 % sys, 45 % irq, 41 % idle of
-   800 %; big cores capped at 1.5-1.9 GHz (`thermal.txt`), cpu0 (A55) at 1.8 GHz.
+   800 % (system-wide, so ~3 cores of it may be other load, REVIEW R3); 3.4 GB swap in use; big cores capped at 1.5-1.9 GHz (`thermal.txt`), cpu0 (A55) at 1.8 GHz.
 
 ### 1.2 PC, battle (`<build-host>` st021, locked; this PC st018) [M]
 

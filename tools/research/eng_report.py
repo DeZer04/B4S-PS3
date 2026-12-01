@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""Per-thread and per-category report for an eng_battle.sh run dir (or several, for an A/B summary).
+
+  eng_report.py RUN_DIR             one run: categories and the top threads
+  eng_report.py --ab DIR... -- DIR...   median/min/max of the key numbers for arm A and arm B
+
+Snapshot line: tid utime stime minflt majflt last_cpu vol invol run_ns wait_ns comm (ticks, counts, ns).
+Thread categories come from run.log ("[THREAD n] host thread started ... hosttid=T") and the PPU thread
+names, from comm when the engine names its threads, and else from the per-thread CPU shape (the SPURS pool
+threads are the many similar ones that are not PPU threads). Main = the thread whose tid is the pid.
+"""
+import gzip, os, re, statistics, sys
+
+HZ = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
+
+
+def snap(p):
+    up, proc, th = 0.0, None, {}
+    for line in open(p, errors="replace"):
+        f = line.split()
+        if not f:
+            continue
+        if f[0] == "UPTIME":
+            up = float(f[1])
+        elif f[0] == "PROC":
+            proc = [int(x) for x in f[1:5]]
+        elif len(f) >= 10 and f[1].isdigit():
+            th[f[0]] = dict(ut=int(f[1]), st=int(f[2]), minf=int(f[3]), majf=int(f[4]), cpu=int(f[5]),
+                            vol=int(f[6]), inv=int(f[7]), run=int(f[8]), wait=int(f[9]),
+                            comm=f[10] if len(f) > 10 else "")
+    return up, proc, th
+
+
+def run_info(d):
+    res = open(os.path.join(d, "result.txt")).read()
+    flips = int(re.search(r"flips=(\d+)", res).group(1))
+    fps = float(re.search(r"fps=([0-9.]+)", res).group(1))
+    pid = re.search(r"pid=(\d+)", open(os.path.join(d, "info.txt")).read()).group(1)
+    names = {}
+    logp = os.path.join(d, "run.log.gz")
+    log = gzip.open(logp, "rt", errors="replace").read() if os.path.exists(logp) else ""
+    guest = dict(re.findall(r'sys_ppu_thread_create tid=(\d+) name="([^"]*)"', log))
+    for g, t in re.findall(r"\[THREAD (\d+)\] host thread started.*?hosttid=(\d+)", log):
+        names[t] = "ppu%s:%s" % (g, guest.get(g, "").replace(" ", "_"))
+    # tasks per frame inside the battle: pool reports every 2000 tasks; count flips between reports
+    tpf = []
+    fl, seen = 0, 0
+    for line in log.splitlines():
+        if "task pool: tasks=" in line:
+            if seen and fl:
+                tpf.append(2000.0 / fl)
+            seen, fl = 1, 0
+        elif "SetPrepareFlip" in line:
+            fl += 1
+    return flips, fps, pid, names, (statistics.median(tpf[-8:]) if tpf else 0.0)
+
+
+def analyse(d):
+    flips, fps, pid, names, tpf = run_info(d)
+    u0, p0, t0 = snap(os.path.join(d, "cpu0.txt"))
+    u1, p1, t1 = snap(os.path.join(d, "cpu1.txt"))
+    k = 1000.0 / HZ / flips
+    rows = []
+    for tid, b in t1.items():
+        a = t0.get(tid, dict(ut=0, st=0, minf=0, majf=0, vol=0, inv=0, run=0, wait=0))
+        r = dict(tid=tid, ut=(b["ut"] - a["ut"]) * k, st=(b["st"] - a["st"]) * k,
+                 minf=(b["minf"] - a["minf"]) / flips, majf=(b["majf"] - a["majf"]) / flips,
+                 vol=(b["vol"] - a["vol"]) / flips, inv=(b["inv"] - a["inv"]) / flips,
+                 run=(b["run"] - a["run"]) / 1e6 / flips, wait=(b["wait"] - a["wait"]) / 1e6 / flips,
+                 comm=b["comm"])
+        r["tot"] = r["ut"] + r["st"]
+        if tid == pid:
+            r["cat"] = "main"
+        elif tid in names:
+            r["cat"] = names[tid]
+        elif r["comm"].startswith("spupool"):
+            r["cat"] = "pool"
+        elif r["comm"] and r["comm"] != "MyGameRecomp":
+            r["cat"] = r["comm"]
+        else:
+            r["cat"] = "?"
+        rows.append(r)
+    # unnamed threads: the pool is the large group of similar unnamed threads
+    unn = [r for r in rows if r["cat"] == "?"]
+    if len(unn) > 8:
+        med = statistics.median(r["tot"] for r in unn if r["tot"] > 0.01) if any(r["tot"] > 0.01 for r in unn) else 0
+        for r in unn:
+            if med and 0.3 * med <= r["tot"] <= 3 * med:
+                r["cat"] = "pool"
+    for r in rows:
+        if r["cat"] == "?":
+            r["cat"] = "host:%s" % r["tid"] if r["tot"] >= 1.0 else "other"
+    cats = {}
+    for r in rows:
+        c = cats.setdefault(r["cat"], dict(n=0, ut=0, st=0, minf=0, majf=0, vol=0, inv=0, wait=0))
+        c["n"] += 1
+        for key in ("ut", "st", "minf", "majf", "vol", "inv", "wait"):
+            c[key] += r[key]
+    proc = dict(ut=(p1[0] - p0[0]) * k, st=(p1[1] - p0[1]) * k, minf=(p1[2] - p0[2]) / flips)
+    return dict(dir=d, fps=fps, flips=flips, tpf=tpf, proc=proc, cats=cats, rows=rows)
+
+
+def show(x):
+    p = x["proc"]
+    print("%s: fps %.2f  flips %d  tasks/frame %.1f" % (os.path.basename(x["dir"].rstrip("/")), x["fps"], x["flips"], x["tpf"]))
+    print("process: user %.1f + sys %.1f = %.1f ms CPU/frame, minflt %.0f/frame" % (p["ut"], p["st"], p["ut"] + p["st"], p["minf"]))
+    print("%-34s %4s %7s %7s %7s %8s %7s %7s %8s" % ("category", "n", "user", "sys", "total", "minflt", "vol", "invol", "rq-wait"))
+    for name, c in sorted(x["cats"].items(), key=lambda kv: -(kv[1]["ut"] + kv[1]["st"])):
+        if c["ut"] + c["st"] < 0.05 and name == "other":
+            continue
+        print("%-34s %4d %7.2f %7.2f %7.2f %8.1f %7.1f %7.2f %8.2f" % (name[:34], c["n"], c["ut"], c["st"], c["ut"] + c["st"],
+              c["minf"], c["vol"], c["inv"], c["wait"]))
+    print("(ms per frame; faults, switches per frame; rq-wait = run-queue delay ms per frame, schedstat)")
+
+
+def ab(a_dirs, b_dirs):
+    A = [analyse(d) for d in a_dirs]
+    B = [analyse(d) for d in b_dirs]
+    keys = ["fps", "proc", "main", "pool", "tpf"]
+
+    def val(x, key):
+        if key == "fps":
+            return x["fps"]
+        if key == "tpf":
+            return x["tpf"]
+        if key == "proc":
+            return x["proc"]["ut"] + x["proc"]["st"]
+        c = x["cats"].get(key)
+        return (c["ut"] + c["st"]) if c else 0.0
+
+    for key in keys:
+        va, vb = [val(x, key) for x in A], [val(x, key) for x in B]
+        ma, mb = statistics.median(va), statistics.median(vb)
+        print("%-6s A med %8.2f [%s]  B med %8.2f [%s]  B/A %.3f" % (key, ma, " ".join("%.2f" % v for v in va), mb,
+              " ".join("%.2f" % v for v in vb), mb / ma if ma else 0))
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "--ab":
+        i = sys.argv.index("--")
+        ab(sys.argv[2:i], sys.argv[i + 1:])
+    else:
+        for d in sys.argv[1:]:
+            show(analyse(d))

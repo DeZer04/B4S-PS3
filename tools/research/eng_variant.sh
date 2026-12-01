@@ -1,0 +1,38 @@
+#!/bin/bash
+# Build an A/B variant of the local base binary without touching ~/b4s: recompile only the runtime TUs whose
+# source differs, put them into a copy of the runtime archive (or swap the object in the link line), relink.
+#   eng_variant.sh NAME PATCH     PATCH: a unified diff against the runtime tree (paths a/<rel> b/<rel>, -p1)
+# Result: ~/eng/var/NAME/MyGameRecomp. Only .c/.cpp files and headers that no lifted chunk includes may change
+# (a header change recompiles the runtime TUs that include it; the lift itself is reused as built).
+set -e
+N=$1; P=$2; E=$HOME/eng; B=$HOME/b4s; ORIG=$B/ps3recomp; BD=$B/build-linux
+V=$E/var/$N; rm -rf $V; mkdir -p $V/obj
+cp -a $E/src $V/src
+( cd $V/src && patch -p1 --no-backup-if-mismatch < "$P" )
+CMDS=$E/build_cmds.txt
+changed=$(cd $V/src && diff -rq $ORIG . | awk '/^Files/{print $2}' | sed "s#^$ORIG/##")
+echo "changed: $changed"
+tus=""
+for f in $changed; do
+  case "$f" in
+    *.c|*.cpp) tus="$tus $f";;
+    *.h) b=$(basename $f)
+         for t in $(cd $V/src && grep -rl --include=*.c --include=*.cpp "include.*[\"/]$b\"" runtime libs); do tus="$tus $t"; done;;
+  esac
+done
+tus=$(echo $tus | tr ' ' '\n' | sort -u)
+cp $BD/ps3recomp_sdk/libps3recomp_runtime.a $V/libps3recomp_runtime.a
+LINK=$(tail -1 $CMDS)
+for t in $tus; do
+  line=$(grep -F -- "-c $ORIG/$t" $CMDS | head -1)
+  [ -n "$line" ] || { echo "no compile command for $t"; exit 1; }
+  obj=$(echo "$line" | grep -o -- "-o [^ ]*" | cut -c4-)
+  out=$V/obj/$(basename $obj)
+  cmd=$(echo "$line" | sed -e "s# -o [^ ]*# -o $out#" -e "s#-c $ORIG/$t#-c $V/src/$t#" -e "s#-I$ORIG/#-I$V/src/#g" -e "s# -MD -MT [^ ]* -MF [^ ]*##")
+  echo "cc $t"; ( cd $BD && eval "$cmd" )
+  if ar t $V/libps3recomp_runtime.a | grep -qx "$(basename $obj)"; then ar r $V/libps3recomp_runtime.a $out
+  else LINK=$(echo "$LINK" | sed "s# $obj # $out #"); fi
+done
+LINK=$(echo "$LINK" | sed -e "s#ps3recomp_sdk/libps3recomp_runtime.a#$V/libps3recomp_runtime.a#g" -e "s# -o MyGameRecomp # -o $V/MyGameRecomp #")
+echo "link"; ( cd $BD && eval "${LINK#: && }" ) 2>&1 | tail -3
+ls -la $V/MyGameRecomp && md5sum $V/MyGameRecomp
