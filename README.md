@@ -22,6 +22,13 @@ open question; see `docs/research/engine-optimal.md` for the engine research and
   by 60 s instead of the real 70 s window.
 - RSX on Android (Vulkan backend + Turnip) is being built in `android-app/` (agent APK3, unfinished).
 
+## Research branches
+
+- `research/spu-slots`: a bounded SPU task scheduler (`PS3RECOMP_SPU_TASK_SLOTS=N`, run-time switch
+  `PS3RECOMP_SPU_TASK_SLOTS_CTL`), see `docs/research/engine-optimal.md` §10.1.
+- `research/spu-xfloat`: an opt-in approximate SPU float mode for selected lifted programs
+  (`-DSPU_XFLOAT_APPROX_SWITCH` per TU, `PS3RECOMP_SPU_XFLOAT_APPROX` / `PS3RECOMP_SPU_XFLOAT_CTL`), §10.2.
+
 ## Layout
 
 | Path | What |
@@ -134,5 +141,11 @@ the game stalls before battle.
   offsets, behaviour) and as an emulator for comparison.
 - This repository contains no game code or data and nothing derived from the game or from Sony firmware:
   no EBOOT, no lifted PPU/SPU code, no extracted SPU images, no flash plug-in lifts, no function or
-  import lists of the EBOOT, no keys and no `.rap` files. `.gitignore` blocks them; keep it that way.
+  import lists of the EBOOT, no `.rap` files, and no keys of our own. `.gitignore` blocks them; keep it that way.
+- **Exception: upstream's NPDRM keys.** ps3recomp itself (upstream e85647a) ships public NPDRM/EDAT/SDAT
+  constants in `engine/libs/filesystem/edat.c` (`EDAT_KEY_0/1`, `NP_OMAC_KEY_2`, `SDAT_KEY`, the
+  `KLIC_CANDIDATES`), `engine/runtime/ppu/sdata_decrypt.h` and `engine/tools/extract_jobmods.py`. The user
+  decided (2026-12-01) to keep them exactly as upstream has them; nothing here adds, moves or changes key
+  material (the klicensee table our changes enlarged is filled at runtime from what the game passes in).
+  Because of them, **this repository is local-only and must not be published as is.**
 - You need your own copy of the game and the firmware to build anything that runs.

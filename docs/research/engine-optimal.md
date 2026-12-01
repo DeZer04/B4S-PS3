@@ -7,6 +7,30 @@ whether **>= 35 fps CPU-only battle on the X6** is reachable.
 
 Labels used below: **[M]** measured (with the source), **[E]** estimated (with the reasoning).
 
+## Summary (2026-12-01)
+
+(Section numbers 7 and 8 are not used; the order below is the reading order.)
+
+- **Where the X6 time goes** (§1): the SPURS task pool is **61 %** of the CPU in battle (182 of 298.6 ms
+  per frame), **47 % of it kernel time**, from ~41 host threads each running about one of the ~39 job-runner
+  tasks per frame. Per thread the X6 is 2.3-3.2x slower than x86 for busy threads but 4.4x for the pool.
+  The real X6 fps of the 2026-11-30 runs is **13.9-14.9**, not 16.2-16.9 (REVIEW R1).
+- **Lifted code** (§2): guest state lives in memory, flags are computed eagerly, a VMX `vmaddfp` is ~35
+  NEON instructions, an exact SPU float op 45-86. -O2 changes little (§3); the lifter is the lever.
+- **Prototypes, measured on this PC with in-run ABBA segments** (§10):
+  - `research/spu-slots` (6 run slots, like 6 SPUs): **-21 % process CPU, -41 % pool CPU, involuntary
+    switches 700-1200 → 0** with idle cores; **+2.6 % fps** when starved to 2 vCPUs; no task blocked, the
+    stall valve fired 4 times in 4 minutes.
+  - `research/spu-xfloat` (approximate floats on the audio programs, RPCS3's default trade): **the audio
+    thread -55 %, process -12 %**, +2-9 % fps when starved.
+  - A dedicated core for the main thread: **-28 % fps** when starved; the frame is bound by the combined
+    throughput of main + SPU jobs + nativeFiber.
+- **Projection** (§11): measured changes → **~34 fps CPU-only (30-38)** if the game keeps all 4.15 cores'
+  worth it had, **~25 (22-28) with one A78 kept for RSX**. With the (estimated) PPU lifter work: ~39 / ~29.
+- **Call:** the ≥ 35 fps CPU-only gate is **borderline and not established**; with a core for the renderer
+  it is a **no-go** on current evidence. Next decisive step: X6 run of slots + audio xfloat on the merged
+  tree; continue only if it reaches ≥ 32 fps CPU-only (§11, §12).
+
 ## 0. Hosts and what could be measured
 
 - `<build-host>` (the locked A/B host) was **offline** all session (ssh timeout at 2026-12-01 morning).
@@ -37,7 +61,7 @@ later at each end), divided by the flips in it
 | MultiStream audio (raw SPU thread, lifted SPU + flash plug-ins) | 1 | 31.5 | 0.5 | 32.0 | 11 % |
 | main PPU thread (game update, task dispatch) | 1 | 23.1 | 5.1 | 28.3 | 9.5 % |
 | PPU "nativeFiber Thread" (VMX math) | 1 | 16.3 | 3.3 | 19.5 | 6.5 % |
-| runtime thread tid+15 (not a PPU thread; likely the GCM/RSX FIFO walker) | 1 | 9.0 | 0.9 | 10.0 | 3.3 % |
+| runtime thread tid+15 (not a PPU thread; the GCM/RSX FIFO walker, see 1.3) | 1 | 9.0 | 0.9 | 10.0 | 3.3 % |
 | other PPU threads (sSound::UpdateThread 4.3, DecodeThread 2.9, snddrv_ms 2.6, ...) | 21 | ~9 | ~5 | ~14 | 4.7 % |
 | other host threads | 14 | 1.8 | 8.2 | 10.0 | 3.3 % |
 | **process** | | **187.0** | **111.6** | **298.6** | |
@@ -102,3 +126,391 @@ dominate user time; `vmx_vmaddfp` is the top PPU symbol (it is an out-of-line ca
 | guest memory access, byteswap | inside lifted code | not separable from the profiles; see section 2 |
 | indirect-call dispatch | `ps3_indirect_call_impl` | 1.1 % of main on PC [M] |
 | fiber switches | nativeFiber thread | small on PC (no fiber symbol in the top 40) [M] |
+
+Per-thread split of the `<build-host>` perf samples (`ppuperf_ppu0.txt`, top 40 symbols per thread, % of all
+process samples) [M]: the **nativeFiber (VMX) thread: VMX helpers 8.8 % vs lifted PPU code 7.8 %** — the
+out-of-line VMX helpers are more than half of what is visible on that thread; main: lifted PPU 8.4 %, VMX
+helpers 2.7 %, runtime 2.9 %; the audio thread: lifted SPU 27.2 %, runtime 2.1 %. The busy non-PPU runtime
+thread (`<build-host>` tid+5, X6 tid+15) is the **GCM/RSX FIFO walker**: `gcm_rsx_process_fifo_unlocked`,
+`rsx_process_method`, `rsx_process_vp_run`/`rsx_vp_const_word` (the game's per-draw uploads of
+vertex-program microcode and constants into the RSX state, which any backend needs) and memmove. So it is
+FIFO decoding, not an artifact of the null backend; a real backend adds its own work on top (REVIEW R10).
+
+### 1.4 This PC, fresh baseline (2026-12-01, old 2026-11-26 build, st018, full 16 vCPUs) [M]
+
+`tools/research/eng_battle.sh base_all_1 ~/eng/bin/base -` (window 60.7 s by `/proc/uptime`):
+59.3 fps (vsync cap), **64.5 ms CPU/frame (56.4 user + 8.1 sys)**, 39.2 tasks/frame.
+
+| Category | n | user | sys | total | vol cs/frame | **invol cs/frame** | run-queue wait ms/frame |
+|---|---|---|---|---|---|---|---|
+| SPURS pool | 40 | 28.6 | 4.8 | 33.4 | 155 | **890** | 9.9 |
+| main PPU | 1 | 9.5 | 1.5 | 11.0 | 37 | 1.0 | 0.04 |
+| unnamed host thread (MultiStream raw SPU, by elimination) | 1 | 10.8 | 0.1 | 10.9 | 4 | 0.2 | 0.04 |
+| ppu24 nativeFiber Thread | 1 | 5.6 | 0.5 | 6.1 | 57 | 0.0 | 0.08 |
+
+Two facts the older data did not show:
+- **890 involuntary context switches per frame in the pool** (22 per thread per frame) with 16 vCPUs for
+  ~4 busy threads. On Linux a `sched_yield` that switches counts as involuntary, so this is the yield-spin
+  paths (`Sleep(0)`/`SwitchToThread` → `sched_yield`: `ts_lock`, the DMA repeat-poll back-off in
+  `spu_dma.h`, `WrOutMbox`), not preemption by load.
+- The MultiStream thread sleeps only ~4 times per frame and runs ~11 ms/frame of user time at the cap,
+  i.e. ~65 % of a core: it polls rather than blocks (consistent with REVIEW R3.2).
+
+## 2. Lifted code quality (static analysis, NDK clang 19, `-mcpu=cortex-a78`) [M: instruction counts]
+
+Method: a hot function with its chunk's preamble, compiled alone to arm64 assembly
+(`F:\basara_work\eng_scratch\asm`, not in the repo: it is lifted game code).
+
+**Guest state lives in `ppu_context` memory.** Every GPR/FPR/VR/CR/XER/LR access is a load or store on
+`ctx`. Each guest memory access has an inline fast path plus a call to a slow path (`vm_read32` etc.),
+and each call makes `ctx` escape, so the compiler must keep guest registers in memory around it.
+- `func_00EC0FD4` (a main-thread integer function, ~400 PPC instructions): 5,686 arm64 instructions
+  at -O1, 212 `bl` (almost all memory slow paths), 1,352 loads, 505 stores of which 444 go to `ctx`.
+  -O2 gives 5,345: **-O2 cannot fix this**, the state is in memory by construction.
+- Per call, `PPU_MM_SNAP` loads ~10 globals through the GOT (`ppu_vm_size`, `vm_base`, `vm_inline_ok`,
+  `ppu_hle_inject_base`, `g_barrier_sync_watch`, ...) and spills callee-saved guest registers
+  (`_cs_21.._cs_31` copies): ~40 instructions of entry overhead for every lifted function.
+- Every guest store tests `g_barrier_sync_watch | g_null_sweep_hi` (two loads) and the SPU reservation
+  bitmap (`g_spu_coh_bits`, a load and a bit test) besides the span check and the byte swap.
+
+**Flags are computed eagerly.** `addc`/`addic` (the game's compiler uses them for plain address
+arithmetic) update `XER.CA` in memory every time; every `cmp`/`cmpw` writes a 4-bit `CR` field in memory
+and also reads `XER.SO`. `func_00EC0FD4` has 124 `ctx->xer =` and 48 `ctx->cr =` updates in ~400
+instructions; almost none are read (CA is volatile across calls in the PPC64 ABI; the branch that follows
+a compare reads one bit).
+
+**VMX is lowered one op at a time, through big-endian lanes.** In the VMX thread's hottest function
+`func_00ABCFB0` (1,048 instructions at -O1), one `vmaddfp` is ~35 NEON instructions instead of one
+`fmla`: `rev32` of each input (VRs are stored in guest byte order), a sign-preserving denormal flush of
+each input and of the result (the PPU's NJ mode), a NaN-to-default (`0x7FC00000`) fix-up, `rev32` back and
+a store. Unaligned vector loads (`lvlx`/`lvrx`-style) are 16-iteration byte loops with a branch per byte
+(~100 dynamic instructions each). Two facts make most of this avoidable on arm64:
+- `FPCR.FZ=1` flushes denormal inputs and results to sign-preserving zero, which is what NJ mode does,
+  and `FPCR.DN=1` makes every NaN result `0x7FC00000`, which is what the current code forces. With both
+  set around VMX float ops, `vmaddfp` is one `fmla`. Caveat: FPCR applies to scalar FP too, so it has
+  to be set only around VMX blocks (or the scalar FPU's denormal/NaN behaviour must be shown not to
+  matter); `MSR FPCR` costs some cycles, so per block, not per op.
+- Keeping VRs in host lane order in `ctx` removes the `rev32` pairs; the byte reversal moves into
+  `lvx`/`stvx` (one `rev64`+`ext` or a `tbl`), and `vperm`/`lvsl`/`vsldoi` need an index transform.
+  This is how XenonRecomp (PPC64/VMX128 static recompiler, Xbox 360) represents vectors (facts in §6).
+
+**Atomics in the X6 binary** (REVIEW R11): *(pending: `llvm-objdump` count over the 338 MB `.text`)*.
+
+Cost/benefit of the codegen options is in the candidate table (§9). In short: the per-op VMX lowering and
+the eager flags are cheap lifter changes with a large local effect; registers in locals is the big one but
+needs a spill/reload discipline around every call and slow path (XenonRecomp does it as opt-in flags).
+
+## 3. Compile strategy
+
+- **-O1 vs -O2 on lifted PPU code: small.** Static arm64 counts (NDK clang 19, `-mcpu=cortex-a78`):
+  `func_00EC0FD4` 5,686 → 5,345 instructions (-6 %), `func_00E51D4C` 10,090 → 10,034 (-0.5 %),
+  `func_00ABCFB0` 1,048 → 1,398 (+33 %, unrolled byte loops). With guest state in `ctx` memory and a
+  slow-path call per memory access the optimiser has little to work with; I expect <= 5 % on the PPU
+  threads from -O2 [E]. Not worth the 4-5 GB/chunk NDK compiles for the whole lift.
+- **A hot set at -O2/-O3 is cheap if wanted later:** compile the ~50 hottest functions (from a profile)
+  into one extra TU with their chunk's preamble, and weaken those symbols in the -O1 chunk objects
+  (`llvm-objcopy --weaken-symbol`), so the linker takes the optimised copies. No chunk recompile, a few
+  hundred MB of RAM. The same TU can carry PGO (`-fprofile-use`) for just those functions.
+- **PGO / LTO on the whole lift: not affordable** (a lift chunk needs ~3.4 GB in clang already; LTO would
+  need the whole 1.6 GB of C in one link). ThinLTO might fit on `<build-host>`'s 24 GB but buys cross-chunk
+  inlining of tiny guest leaf functions at best; the codegen problems in section 2 are not inlining
+  problems.
+- **`-mcpu=cortex-a78`** (in the merged build): inlines LSE atomics instead of outline-atomic calls
+  (REVIEW R11 answer), allows `ldapr`/dot-product; small for this workload [E].
+- **The lifter changes are the compile strategy that matters**: CR/XER/CTR as locals with dead-flag
+  elimination, callee-saved and non-argument GPRs as locals (XenonRecomp's opt-in flags), the VMX
+  lowering of section 2, and a cheaper `PPU_MM_SNAP` (one pointer to a struct of the memory-model
+  globals instead of ~10 GOT loads per call). Each needs a re-lift and a full rebuild (`<build-host>`).
+
+## 4. SPU side
+
+- **What runs in battle** [M, logs]: ~39 SPURS tasks per frame, all of them the MT Framework job runner
+  (`spu_execute2_task`, image `spu_76bc0d5c...`, taskset 0x14989C80), plus job-chain jobs (physics) and the
+  MultiStream audio programs on a raw SPU thread (`spu_3cf4c9b0...` DSP, `mstreami3dl2`, `flashatrac`).
+  Every task dispatched in a verbose battle log (`recomp/runs/prof_join3.log`, 1,491 dispatches over 36
+  frames) is that one job-runner image; the embedded zlib SPU programs are not dispatched as tasks in
+  battle. What the runner's jobs do (physics, animation, possibly inflate jobs) is not visible at this
+  level. A native inflate (host zlib/libdeflate) is therefore a loading-time candidate, not a battle one,
+  unless a profile shows inflate inside the runner.
+- **Scheduling/HLE overhead** is the big item and is addressed by the slots (§10.1).
+- **SPU float exactness.** The lifter emits one helper per SPU float op. The exact helpers reproduce the
+  SPU's truncation rounding and extended range: compiled alone for arm64 (NDK clang 19 -O2, `-mcpu=cortex-a78`)
+  `spu_fa` is 50 instructions, `spu_fm` 45, `spu_fma` 86 (a double-precision Fast2Sum per half; these counts
+  include the out-of-line fix-up call for lanes outside the fast path), against 1 instruction for the host op. The hottest
+  MultiStream function (`..._spu_func_00005088`, an FFT butterfly) is 16 fa/fs + 6 fm + 6 fma/fms per
+  iteration. `SPU_FLOAT_RZ` (host FPCR round-toward-zero) was the existing fast mode and breaks this game.
+  `research/spu-xfloat` adds an approximate mode (host round-to-nearest, SPU zero rules only), RPCS3's
+  default trade, opt-in per lifted program: measured on the audio programs in §10.2.
+- **Lifted SPU code keeps registers in `ctx->gpr[]` too.** Every `spu_ls_write128` is a byte store into
+  `ctx->ls`, which may alias `ctx->gpr` (char aliasing), so register values are reloaded after each LS
+  store. Registers as locals (as for the PPU) would let a loop like the FFT above stay in NEON registers.
+- **Channels/DMA**: `mfc_do_transfer`, `spu_wrch`, `mfc_submit`, `mfc_for` are 0.3-2.5 % each of the
+  process on x86 after the merged fast paths; not a priority.
+- **Native replacements**: the MultiStream DSP (I3DL2 reverb, mixing, ATRAC decode in `flashatrac`) is a
+  well-defined workload that could be replaced by host code, but it needs its exact algorithm; approximate
+  floats get most of the speed at a fraction of the cost. Physics jobs: no; game logic depends on them.
+
+## 5. Threading on 4 big + 4 little cores
+
+- **Thread count**: the pool runs one host thread per running task (40-45 in battle). Bounded slots
+  (6, like the PS3's SPUs) remove the yield storms and scheduler churn (§10.1). On the X6 the pool threads'
+  kernel time is 86 ms/frame (47 % of their CPU); the slots should remove most of it [E: not measurable
+  without the phone; the PC shows the mechanism, not the X6 magnitude].
+- **Placement**: the slot workers take an affinity list (`PS3RECOMP_SPU_TASK_CPUS`); on the X6 the A78s
+  are cpu4-7 (`scaling_max_freq` 2.4 GHz in `thermal.txt`), the A55s cpu0-3. Proposal to measure: main
+  PPU, nativeFiber and the slots on cpu4-7, the MultiStream raw SPU and the minor PPU threads on cpu0-3
+  (audio is real-time-bound, not frame-bound). With RSX later, one A78 for it.
+- **Spin vs futex**: slot workers spin 50 us before sleeping on their own condvar; `ts_lock`,
+  `WrOutMbox` and the DMA repeat-poll still use `sched_yield` spins (`Sleep(0)`/`SwitchToThread`) and should
+  become futex waits or bounded spins; with the slots the measured involuntary switches are already ~0 on
+  16 vCPUs.
+- **Sleep granularity**: `Sleep(1)` in the DMA poll back-off and `usleep(1000)` loops in cellSpurs cost a
+  full millisecond plus timer slack (50 us default on Android); on the frame's critical path that is 3.5 %
+  of a 28.6 ms frame per occurrence.
+- **Barriers**: required on ARM (the X6 FIFO stress test: 189,914 stale reads per 2M rounds without them,
+  0 with). The current placement (release before the label/put publish, acquire after reading put) is
+  already the minimal one for that protocol; no cheaper placement found.
+
+## 6. How other designs handle these costs (facts only; no code taken)
+
+**RPCS3 / ARMSX3** (GPL; read for facts only; ARMSX3 is the RPCS3-derived Android build on this phone):
+- SPURS is not HLE'd per task: RPCS3 runs the SPURS kernel itself on its SPU threads, so the host runs at
+  most one thread per SPU of the SPURS instance ("Max SPURS Threads", default 6). A task that waits is
+  switched out by the SPURS kernel on its SPU, not parked on a host thread of its own.
+- Its accuracy defaults trade exactness for speed (`rpcs3/Emu/system_config.h`, master, read 2026-12-01):
+  "SPU XFloat Accuracy" = approximate; "PPU Accurate Non-Java Mode" = false; "PPU Accurate Vector NaN
+  Values" = false ("PPU Vector NaN Handling" = true); "PPU Set Saturation Bit" = false; "PPU Set FPCC Bits"
+  = false; "Use Accurate DFMA" = true; "SPU loop detection" = false; "SPU Block Size" = safe;
+  "Preferred SPU Threads" = 0. ARMSX3 reaches ~20 fps with rendering in this game on the X6 with these
+  kinds of settings (§1.1), which is a working existence proof that approximate SPU floats and non-exact
+  VMX NJ/NaN handling are acceptable for this title on this phone.
+- PPU and SPU code are JIT-compiled by LLVM per function/block with guest registers in LLVM values inside
+  a function, so the host register allocator keeps them in registers between guest calls.
+
+**XenonRecomp** (hedge-dev, MIT; static recompiler for Xbox 360 PPC64 + VMX128, the closest relative of
+ps3recomp's PPU side; README read 2026-12-01):
+- Optional "optimizations" turn CTR, XER, the reservation, CR, non-argument and non-volatile registers into
+  C locals "as they never leave the function scope", valid when the game does not violate the ABI; "the
+  local variable optimization particularly introduces the most improvements" and cut Unleashed Recompiled's
+  executable by ~20 MB. `skip_lr` drops the link register when the game does not use exceptions. The README
+  recommends enabling them only after a recompilation runs correctly.
+- Vector registers are kept with the whole 16-byte vector reversed ("instead of swapping individual 32-bit
+  elements, the recompiler chooses to reverse the entire 16-byte vector"), so VMX ops map to host SIMD ops;
+  ARM64 builds use SIMD Everywhere. It notes that VMX always flushes denormals.
+
+**What fits ps3recomp** (a static recompiler with an exact-semantics bias):
+1. A SPURS-like bounded task scheduler (prototyped, §10): the RPCS3 fact that only ~6 SPU host threads
+   exist is the model.
+2. XenonRecomp's register-as-local options map directly onto `ppu_lifter.py`'s per-function output: the
+   function already copies callee-saved GPRs into `_cs_N` locals; CR/XER/CTR as locals plus dead-flag
+   elimination are the cheapest part, non-volatile GPRs as locals the biggest.
+3. Approximate SPU xfloat (host round-to-nearest with FZ, range fix-ups only) as an opt-in mode, as
+   RPCS3's default. Note: the existing `SPU_FLOAT_RZ` FPCR mode breaks this game (memory note 2026-11-30),
+   so any approximate mode needs its own correctness run before it counts.
+4. Whole-vector-reversed VR storage + FPCR FZ/DN around VMX blocks for the PPU's VMX code.
+
+## 9. Candidates, ranked by expected X6 effect
+
+Gains are for the X6 battle (CPU only) relative to the pre-merge run4 profile (298.6 ms CPU/frame, 13.9
+fps). **[M]** = measured here (on x86, this PC); **[E]** = estimated (reasoning in the section named).
+
+| # | Candidate | Expected X6 gain | Cost | Risk | Evidence |
+|---|---|---|---|---|---|
+| 1 | **SPURS run slots** (bounded workers, LIFO hand-off, affinity), `research/spu-slots` | pool 182 → ~40-65 ms/frame (-40 to -47 % process CPU), most of the pool's 86 ms of sys | low (done: one header, ~70 lines of wiring) | medium: a task that polls a queued task waits `stall_ms`; X6 tuning (N, CPUs) open | [M] PC: -21 % process CPU, -41 % pool CPU, involuntary switches → 0; [E] X6 magnitude (§11) |
+| 2 | **PPU VMX lowering**: whole-vector-reversed VRs, FPCR FZ/DN around VMX blocks, NEON for lvlx/lvrx/vperm | nativeFiber thread -30 to -45 %, main -5 % (~8-10 ms/frame) | medium (lifter + `ppu_vmx.h`, re-lift) | medium (NJ/NaN semantics; RPCS3 defaults are approximate too) | [M] ~35 NEON instructions per `vmaddfp` now; VMX helpers > half the VMX thread's visible samples on x86; [E] gain |
+| 3 | **PPU flags and registers as locals** (CR/XER/CTR + dead-flag elimination first, then callee-saved/non-argument GPRs) | main and other PPU threads -10 to -25 % (~5-10 ms/frame) | medium (flags) to high (GPRs: spill/reload around every call and slow path) | medium (ABI assumptions, as XenonRecomp warns) | [M] 124 XER and 48 CR memory updates in a 400-instruction function; [E] gain |
+| 4 | **Approximate SPU xfloat** for the MultiStream audio programs (`research/spu-xfloat`) | see §10.2 | low (done) | low for audio (RPCS3's default) | §10.2 |
+| 5 | Thread placement on the X6 (main, nativeFiber, slots on cpu4-7; audio and minor threads on cpu0-3) | unknown, possibly large: the pool's 4.4x X6/PC ratio vs 2.3x for pinned-busy threads suggests A55 placement | low | low | [E]; needs the phone |
+| 6 | Cheaper `PPU_MM_SNAP` and store checks (one pointer to a struct of memory-model globals; fold the two watch words into one) | PPU -3 to -8 % | low-medium (lifter header) | low | [M] ~10 GOT loads per lifted call, 3 extra loads per store; [E] gain |
+| 7 | futex waits instead of `sched_yield` spins (`ts_lock`, `WrOutMbox`, DMA repeat-poll back-off) | small once the slots are in (their yields already vanished) | low | low | [M] invol. switches 0 with slots |
+| 8 | SPU registers as locals in the SPU lifter | SPU code -10 to -30 % | high | medium | [E] (LS stores alias `ctx->gpr`) |
+| 9 | Approximate xfloat for the job runner/physics | unknown | low (a define per TU) | **high** (`SPU_FLOAT_RZ` broke the game; physics feeds game state) | not tested |
+| 10 | Hot-set TU at -O2/-O3 (+PGO) via weakened symbols | <= 5 % PPU | low-medium | low | [M] static counts; [E] gain |
+| 11 | Native MultiStream DSP in host C | audio -70 % | high | medium | [E] |
+| 12 | Whole-lift -O2/-O3, LTO | <= 5 %, not affordable (RAM) | high | - | rejected |
+| 13 | Native zlib inflate | 0 in battle (loading only) | low | low | [M] no zlib task in the battle log |
+| 14 | A JIT (LLVM, RPCS3-style) | - | very high | - | out of scope for a static recompiler; its techniques are in #1-#3 |
+
+## 10. Prototype A/B results (this PC, WSL, interleaved in one run)
+
+Method: `tools/research/eng_abrun.sh` boots once into battle (st018) and then measures alternating 25-s
+segments, switching the scheduler at run time through a control file (ABBA order, 4 s settle before each
+segment). Base binary = the 2026-11-26 local build; variants relink its objects with only the changed
+runtime TUs (`eng_variant.sh`), so the lift is byte-identical in both arms. Numbers per frame; vsync cap
+60 fps. Raw data: `F:\basara_work\eng_runs\<tag>` (not in the repo: run logs).
+
+### 10.1 `research/spu-slots`: N run slots instead of a thread per task (`ab_slots_1`) [M]
+
+| segment | host CPUs | scheduler | fps | process CPU | sys | SPU pool | pool invol. switches | pool run-queue wait | main |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | 16 vCPU | pool | 59.7 | 69.5 | 9.7 | 37.0 | 1203 | 9.8 | 11.70 |
+| 2 | 16 vCPU | 6 slots | 60.0 | 53.7 | 4.0 | 20.5 | 0 | 0.0 | 10.77 |
+| 3 | 16 vCPU | 6 slots | 60.0 | 54.0 | 4.0 | 20.6 | 0 | 0.0 | 10.80 |
+| 4 | 16 vCPU | pool | 59.5 | 66.4 | 8.4 | 33.4 | 684 | 9.1 | 11.27 |
+| 5 | 4 vCPU (0,2,4,6) | pool | 59.9 | 43.9 | 2.6 | 15.2 | 103 | 85.4 | 9.28 |
+| 6 | 4 vCPU | 6 slots | 58.4 | 43.9 | 2.3 | 14.9 | 62 | 25.3 | 9.41 |
+| 7 | 4 vCPU | 6 slots | 60.0 | 44.0 | 2.1 | 11.7 | 40 | 22.4 | 9.50 |
+| 8 | 4 vCPU | pool | 59.7 | 43.7 | 2.3 | 15.1 | 92 | 84.8 | 9.21 |
+
+SPU tasks per frame stayed at 38-39.4 in every segment (the work is the same).
+
+- **With idle cores (16 vCPU): -21 % process CPU (68.0 → 53.9 ms/frame, medians of the ABBA pairs),
+  -41 % SPU pool CPU, -55 % sys, involuntary switches 700-1200 → 0, main thread -6 %.** The difference
+  between the pool on 16 and on 4 vCPUs (35 vs 15 ms/frame for the same tasks) is CPU that grows into idle
+  cores: yield-spinning, not work.
+- **Core-starved (4 vCPU): no CPU change (43.9 vs 43.9), fps unchanged within noise (59.8 vs 59.2), the
+  tasks' run-queue wait falls from 85 to 22-25 ms/frame** (they wait in the slot queue instead).
+- So the slots remove the spin and the scheduler churn; they do not make the SPU work itself cheaper
+  (~15 ms/frame of real job work on this PC).
+- Scheduler counters at the end of the run (`task pool: ... slots=6 direct=43367 queued=234036
+  overflow=4 blocks=0`): most tasks were taken by the worker that finished the previous one (no
+  hand-off), **no job-runner task ever blocked** in a channel wait or WAIT_SIGNAL, and the stall monitor
+  had to start a task past the limit only 4 times in ~4 minutes of slot segments. So the bounded model fits
+  this workload; the safety valve is there for other titles.
+- Summary tables: `docs/research/data/ab_slots_1.txt`.
+
+### 10.2 `research/spu-xfloat` on the audio programs, and the slots when core-starved (`ab_sx_1`) [M]
+
+Same method; the variant has both changes, the MultiStream programs (`spu_3cf4c9b0...`, `flashatrac`,
+`mstreami3dl2`) built with `-DSPU_XFLOAT_APPROX_SWITCH`; data: `docs/research/data/ab_sx_1.txt`.
+
+| seg | host CPUs | scheduler | xfloat | fps | process CPU | audio thread | main | main run-queue wait | pool | pool run-queue wait |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 16 vCPU | 6 slots | exact | 59.9 | 52.7 | 11.70 | 10.55 | 0.00 | 19.9 | 0.0 |
+| 2 | 16 vCPU | 6 slots | approx | 60.0 | 46.5 | 5.05 | 10.62 | 0.00 | 19.7 | 0.0 |
+| 3 | 16 vCPU | 6 slots | approx | 60.0 | 47.4 | ~5.1 | 10.63 | 0.00 | 20.7 | 0.0 |
+| 4 | 16 vCPU | 6 slots | exact | 60.0 | 54.6 | ~11.8 | 10.85 | 0.00 | 20.3 | 0.0 |
+| 5 | **2 vCPU** (0,2) | pool | exact | **45.4** | 42.3 | 10.14 | 7.26 | **9.01** | 14.7 | 215.6 |
+| 6 | 2 vCPU | 6 slots | exact | **47.3** | 40.9 | 10.94 | 7.00 | 9.69 | 10.9 | 48.8 |
+| 7 | 2 vCPU | 6 slots | exact | **47.1** | 40.6 | 11.0 | 6.87 | 9.66 | 11.9 | 51.6 |
+| 8 | 2 vCPU | pool | exact | **46.7** | 40.8 | 10.3 | 6.98 | 8.67 | 14.2 | 215.7 |
+| 9 | 2 vCPU | 6 slots | approx | **50.4** | 36.3 | 5.71 | 7.37 | 7.37 | 12.1 | 49.4 |
+| 10 | 2 vCPU | 6 slots | exact | **49.3** | 39.2 | 10.59 | 6.69 | 9.25 | 10.6 | 47.2 |
+
+- **Approximate floats on the audio programs: the MultiStream thread -55 % (11.7-11.8 → 5.05-5.1 ms/frame),
+  process -12 % (53.7 → 47.0, ABBA medians), nothing else changes** (main, pool, tasks/frame). So that
+  thread does real DSP work, mostly the exact float emulation; it is not polling (it sleeps ~2-4 times a
+  frame in every arm). On x86 the exact path is the SSE4.1 one; on arm64 the NEON exact helpers are
+  45-86 instructions per op (§4) against ~6 for the approximate ones, so a similar or larger cut is
+  expected on the X6 [E]. Audio correctness was not checked by ear (no audio device on the headless
+  build); RPCS3 ships the same trade as its default.
+- **When core-starved (2 vCPUs) fps finally depends on the scheduler: pool 45.4/46.7, slots 47.3/47.1
+  (ABBA: +1.2 fps, +2.6 %).** The game drifts upward over the run (segment 10, slots, is 49.3), which
+  the ABBA order cancels if linear; the effect is small but consistent. Approximate audio floats add
+  ~+1.1 fps in the one starved pair (9 vs 10, +2.1 %, not repeated).
+- **The main thread waits 7-10 ms per frame in the run queue when starved** (it runs only 7 ms/frame):
+  at 47 fps (21.3 ms frame) almost half of the main thread's non-blocked time is waiting for a core
+  behind the audio thread, the pool and nativeFiber. This is the X6 situation (no idle core) and points
+  at placement/priority for the main thread (§10.3).
+- The main thread also burns less CPU per frame when starved (7.0 vs 10.6 ms): ~3.5 ms of its 16-vCPU
+  CPU is spinning/polling that only happens when a core is free.
+
+### 10.3 Placement: a core of its own for the main thread? (`ab_place_1`) [M]
+
+Same sx variant (6 slots, approximate audio floats). `0/2` = the main PPU thread alone on vCPU 0, every
+other thread on vCPU 2; `0,2` = all threads share both. Data: `docs/research/data/ab_place_1.txt`.
+
+| host CPUs | placement | fps (ABBA) | main run-queue wait | pool run-queue wait | nativeFiber run-queue wait |
+|---|---|---|---|---|---|
+| 3 vCPU | shared 0,2,4 | 59.3, 59.8 | 2.7 | 34 | - |
+| 3 vCPU | main alone on 0, rest on 2,4 | 58.6, 58.5 | 0.0 | 50-55 | - |
+| 2 vCPU | shared 0,2 | **47.9, 47.3** | 6.9-7.2 | 54 | 7.6 |
+| 2 vCPU | main alone on 0, rest on 2 | **34.6, 33.6** | 0.0 | 98 | 19.0 |
+
+- **Giving the main thread a core of its own makes it worse (-28 % fps when cores are scarce)**, although
+  its run-queue wait drops to zero: the SPU slots, the nativeFiber PPU thread and the audio thread then
+  share one core and the frame waits for them. The frame is bound by the **combined throughput of main +
+  SPU job work + nativeFiber**, not by the main thread alone. For the X6 this means: keep all
+  frame-critical threads together on the A78 cluster, move only what is not frame-critical (audio, minor
+  PPU threads) to the A55s, and do not dedicate an A78 to the main thread.
+- One more starved xfloat pair: exact 45.1 fps vs approximate 49.4/47.9 (+4 to +9 %); with §10.2's
+  pair (+2.1 %) the approximate audio floats are worth ~+2 to +9 % fps when cores are scarce.
+
+## 11. X6 projection and the 35 fps gate
+
+**Inputs.** X6 run4 (pre-merge build, st020, no patch/DLC, CPU only), per frame at the window's clocks
+(big cores 1.5-1.9 GHz): pool 182.1, audio 32.0, main 28.3, nativeFiber 19.5, RSX FIFO walker 10.0,
+other PPU ~14, other host 10.0 = 298.6 ms; 13.9 fps; the phone was saturated (0.4 of 8 cores idle,
+~3.4 cores of other load incl. 45 % IRQ and a phone deep in swap).
+**X6/PC per-thread ratio** for continuously busy threads: audio 32.0/10.9 = 2.9 (pure lifted SPU code,
+the best proxy for SPU work), main 2.6, nativeFiber 3.2 (stages differ: st020 vs st018).
+
+**Step by step** (ms CPU per frame on the X6; ranges carry the uncertainty):
+
+| Step | pool | audio (real-time) | main | nativeFiber | RSX | other | total | basis |
+|---|---|---|---|---|---|---|---|---|
+| run4 as measured | 182.1 | 32.0 | 28.3 | 19.5 | 10.0 | ~24 | 298.6 | [M] |
+| + merged PPU patch | 182 | 32 | 25.1 | 16.8 | 10 | 24 | 290 | [M x86 -11/-14 %], [E] same on ARM |
+| + 6 run slots | **33-59** (central 45) | 32 | 25.1 | 16.8 | 10 | 20 | **150-176** | PC slots pool 11.3 (starved) to 20.5 (idle cores) × 2.9 [E]; the X6's extra 4.4x/86 ms sys assumed gone [E] |
+| + approx. audio floats | 45 | **14** | 25.1 | 16.8 | 10 | 20 | **~131** (119-145) | [M] PC -55 % on that thread; ×0.45 [E] |
+| + PPU lifter work (VMX, flags, locals) | 45 | 14 | 18-21 | 9-12 | 10 | 17 | **~116** (101-133) | [E] §2, §9 #2-#3, not prototyped |
+| + SPU locals / job floats | 30-50 | 14 | 19.5 | 10.5 | 10 | 17 | ~111 (98-124) | [E], high risk for the job floats |
+
+**From CPU to fps.** §10.3 shows that when cores are scarce the frame is bound by the combined throughput of
+the frame-critical threads, so fps ≈ (capacity − real-time load) / (frame-bound CPU per frame). Capacity
+measured on the saturated X6: 13.9 fps × 298.6 ms = **4.15 cores' worth** for the game; the audio thread is
+real-time (its cost per second, ~445 ms/s exact or ~200 approx., does not scale with fps).
+
+| Package | frame-bound CPU (ms) | fps, game gets 4.15 cores | fps, one A78 kept for RSX (3.15) |
+|---|---|---|---|
+| measured changes only (merged patch + slots + approx. audio floats) | 117 (105-131) | **~34 (30-38)** | **~25 (22-28)** |
+| + PPU lifter work (estimated) | 102 (87-119) | ~39 (33-45) | ~29 (25-34) |
+| + SPU locals / job floats (estimated, risky) | 97 (84-110) | ~41 (36-47) | ~30 (27-35) |
+
+Further corrections that all point down: the window clocks were 1.5-1.9 GHz and fell to the 1.5 GHz cap
+by its end (sustained: about -5 to -10 %); the X6 numbers are from st020 and the PC ratios from st018;
+the main thread needs its own CPU plus waits inside each frame (at 35 fps it has 28.6 ms for 18-25 ms of
+CPU). One point up: the 3.4 cores of other load on the phone (swap, IRQ) may shrink with less memory
+pressure and in the APK's top-app cgroup.
+
+**Go/no-go.**
+- **Gate as stated (≥ 35 fps CPU-only):** with what is measured here the central estimate is ~34 fps
+  (30-38), at the gate but not over it, and it rests on two estimated steps (the X6 magnitude of the slots,
+  and the X6 ratio of the audio change). **Not established; borderline.** It becomes likely (~39, 33-45)
+  only with the PPU lifter work (VMX lowering, flags, registers as locals), which is estimated, not
+  prototyped.
+- **Gate with a core kept for the RSX backend** (REVIEW R5; the real game needs it): ~25 fps (22-28) with
+  the measured changes, ~29 (25-34) with the lifter work, ~30 (27-35) with everything listed. **No-go** for
+  35 on current evidence. That is about the PS4-base port's ~28 fps with rendering, so on today's evidence
+  the PS3 base would not clearly beat it.
+- **Decision rule I propose:** port `research/spu-slots` + `research/spu-xfloat` (audio only) to the merged
+  tree, build for Android, and measure on the X6 when allowed (§12). If CPU-only battle reaches **≥ 32 fps**
+  with them, the lifter work (VMX lowering first, then flags/locals) is worth doing and the gate is in
+  reach; below ~28 fps, stop the PS3 base.
+
+## 12. Queued measurements
+
+**Status at hand-off (2026-12-01):** `<build-host>` came back late in the session. `~/ag/engine` is set up
+(`tools/research/rn_eng_setup.sh`), the sx variant (slots + audio xfloat switch) is built by relinking
+the shared base build (`rn_eng_build.sh`, md5 ce300f82...), and the locked run `rn_ab1`
+(`rn_eng_ab1.sh`: A/A + 3 pairs pool/slots, 3 pairs exact/approximate audio floats, 3 pairs pool/slots on
+2 vCPUs; st021 with patch+DLC) is **queued on `flock -x`** behind the MERGE/APK3 NDK builds (`flock -s`)
+and their queued measurements. It runs unattended when it gets the lock; results land in
+`~/ag/engine/runs/rn_ab1/` (`segments.txt`, per-segment `report.txt`). Fetch and summarise:
+`scp -r <build-host>:...` is awkward through cmd.exe, so in WSL: `cp -r ~/ag/engine/runs/rn_ab1
+/mnt/c/Users/user/` then `scp -r `<build-host>`:rn_ab1 F:/basara_work/eng_runs/` and
+`python tools/research/eng_report.py --table F:/basara_work/eng_runs/rn_ab1/seg*/`. Cancel with
+`pkill -f rn_eng_ab1.sh` (WSL on `<build-host>`) if the slot is needed.
+
+### Still to do (originally blocked: `<build-host>` offline, X6 off limits)
+
+**`<build-host>` (when back; own workspace `~/ag/engine`, `flock -s` to build, `flock -x` to measure):**
+1. Port `research/spu-slots` and `research/spu-xfloat` onto the merged tree (`python3 tools/research/
+   apply_spu_slots.py ~/ag/engine/ps3recomp`; the xfloat change is a plain patch of `spu_helpers.h` and
+   `spu_workload.c`), build x86 with `-DPS3RECOMP_SPU_EXTRA...` as in `rn_ag_setup.sh` plus, for the audio
+   programs, `-DSPU_XFLOAT_APPROX_SWITCH` on the `spu_3cf4c9b0...` and `flashpic` TUs.
+2. The baseline on the phone's data set (no patch/DLC → st020; REVIEW R3), then
+   `eng_abrun.sh` ABBA segments: pool vs slots 6, and xfloat 0/1, on all cores and on `taskset -c 0,1`.
+3. Android build of the same (`-DPORT_RECOMP_OPT=-O1;-g0 -DPORT_ANDROID_CPU=cortex-a78`).
+
+**X6 (only when the user allows):** `tools/x6_battle.sh` (now with the real window), with env
+`PS3RECOMP_SPU_TASK_SLOTS_CTL=/data/local/tmp/b4s/ps3/run/slots.ctl` and
+`PS3RECOMP_SPU_XFLOAT_CTL=.../xfloat.ctl` so one boot can alternate modes; record per segment:
+- `utime/stime`, `minflt/majflt`, `voluntary/nonvoluntary_ctxt_switches`, `schedstat` run delay per
+  thread (the fields `eng_battle.sh` snapshots), and `/proc/vmstat` deltas (`pgscan_direct`,
+  `allocstall*`, `pswpin/out`: the phone had 3.4 GB in swap);
+- `scaling_cur_freq`/`scaling_max_freq` of cpu4-7 every 5 s;
+- `simpleperf record -g -t <pool tid>` for 10 s in a pool segment, to attribute the 86 ms/frame of sys;
+- configs to compare: slots 4 on cpu4-7; slots 6 unpinned; slots 4 on cpu4-7 + audio/minor threads on
+  cpu0-3; xfloat 1 on the audio programs.
+- Run it as the APK (top-app cgroup) or note the cgroup (`/proc/<pid>/cgroup`), as REVIEW R3.5 asks.
