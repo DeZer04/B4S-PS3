@@ -16,11 +16,14 @@ MENU=$(cat $TOOLS/pad_to_battle_st018.txt | tr ',' '\n' | awk -F: '$1<=300' | pa
 : > $PADF
 export PS3_VFS_ROOT=/mnt/f/basara_work/ps3/disc/BLJM61248 PS3_DEV_FLASH=/mnt/f/basara_work/ps3/rpcs3/dev_flash
 export PS3_HDD0_ROOT=$R/hdd0 PS3_HDD1_ROOT=$R/hdd1 PS3_TITLE=BLJM61248
+# GCM_PARK_GRACE_MS: the FIFO walker resyncs to put after this long on a self-JUMP park. The 50 ms default
+# wedges a starved host (review R21: the rn_ab1 2-thread stall); 5000 as on the X6.
+export GCM_PARK_GRACE_MS=${GCM_PARK_GRACE_MS:-5000}
 export PAD_ALWAYS_CHANGE=1 PAD_SCRIPT="$MENU" PAD_FILE=$PADF PS3_RSX_NULL_NODRAW=1 PS3_VERBOSE=0 PS3RECOMP_SPU_TASK_POOL=1
 for kv in "${envs[@]}"; do export "$kv"; done
 cd $R; ulimit -c 0
 PIN=""; [ "$CPUS" != "-" ] && PIN="taskset -c $CPUS"
-$PIN timeout -s INT 900 $BIN $HOME/b4s/eboot/EBOOT.elf > $R/run.log 2>&1 &
+$PIN timeout -k 10 -s TERM 900 $BIN $HOME/b4s/eboot/EBOOT.elf > $R/run.log 2>&1 &
 sleep 2; PID=$(pgrep -f "^$BIN " | head -1); [ -n "$PID" ] || PID=$(pgrep -f "$BIN" | head -1)
 echo "pid=$PID bin=$BIN cpus=$CPUS env=${envs[*]}" | tee $OUT/info.txt
 md5sum $BIN | cut -c1-32 >> $OUT/info.txt
@@ -55,7 +58,7 @@ if [ $TB != 0 ]; then
   c1=$(grep -c "SetPrepareFlip" $R/run.log); u1=$(cut -d" " -f1 /proc/uptime); snap $OUT/cpu1.txt
   echo "TAG=$TAG stage=$TS load=$TL battle=$TB flips=$((c1-c0)) window=$(awk -v a=$u0 -v b=$u1 'BEGIN{printf "%.2f", b-a}')s fps=$(awk -v a=$c0 -v b=$c1 -v x=$u0 -v y=$u1 'BEGIN{printf "%.2f", (b-a)/(y-x)}')" | tee $OUT/result.txt
 fi
-kill -INT $PID 2>/dev/null; sleep 4; kill -9 $PID 2>/dev/null
+kill -TERM $PID 2>/dev/null; sleep 4; kill -9 $PID 2>/dev/null   # background jobs ignore SIGINT
 grep -E "task pool:|error|ERROR|FATAL|signal" $R/run.log | tail -20 > $OUT/log_tail.txt
 gzip -c $R/run.log > $OUT/run.log.gz
 if [ $PERF = 1 ] && [ -f $R/perf.data ]; then

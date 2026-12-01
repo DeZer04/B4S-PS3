@@ -64,7 +64,7 @@ if [ $TB != 0 ]; then
   cpureport /tmp/cpu0_$TAG /tmp/cpu1_$TAG $((c1-c0)) | tee $OUT/prof_$TAG.cpu
   echo "TAG=$TAG stage=$TS load=$TL battle=$TB flips[B+20..B+80]=$((c1-c0)) fps=$(awk -v a=$c0 -v b=$c1 'BEGIN{printf "%.2f", (b-a)/60}')" | tee $OUT/prof_$TAG.txt
 fi
-kill -INT $PID 2>/dev/null; sleep 5
+kill -TERM $PID 2>/dev/null; sleep 5; kill -9 $PID 2>/dev/null   # background jobs ignore SIGINT (they kept measure.lock)
 cp $R/run.log $OUT/prof_$TAG.log
 if [ $PERF = 1 ] && [ -f $R/perf_$TAG.data ]; then
   P=$(ls /usr/lib/linux-tools/*/perf | head -1)

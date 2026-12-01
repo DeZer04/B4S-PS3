@@ -9,11 +9,14 @@ SECS=${1:-120}; shift
 export PS3_VFS_ROOT=${B4S_DISC:-/mnt/f/basara_work/ps3/disc/BLJM61248}
 export PS3_DEV_FLASH=${B4S_FLASH:-/mnt/f/basara_work/ps3/rpcs3/dev_flash}
 export PS3_HDD0_ROOT=$R/hdd0
+# GCM_PARK_GRACE_MS: the FIFO walker resyncs to put after this long on a self-JUMP park. The 50 ms default
+# wedges a starved host (review R21: the rn_ab1 2-thread stall); 5000 as on the X6.
+export GCM_PARK_GRACE_MS=${GCM_PARK_GRACE_MS:-5000}
 export PS3_HDD1_ROOT=$R/hdd1
 export PS3_TITLE="BLJM61248"
 for kv in "$@"; do export "$kv"; done
 cd $R
 ulimit -c 0   # no core dumps: WSL copies them to %TEMP%/wsl-crashes on C:
-timeout -s INT $SECS $BUILD/MyGameRecomp $D/eboot/EBOOT.elf > $R/run.log 2>&1
+timeout -k 10 -s TERM $SECS $BUILD/MyGameRecomp $D/eboot/EBOOT.elf > $R/run.log 2>&1
 echo "exit=$?" >> $R/run.log
 tail -n 40 $R/run.log

@@ -202,9 +202,11 @@ def table(dirs):
         main = cats.get("main", dict(ut=0, st=0, wait=0))
         others = sorted(((c["ut"] + c["st"], n) for n, c in cats.items() if n not in ("pool", "main", "other")), reverse=True)
         o = ["%.1f" % v for v, n in others[:2]] + ["-", "-"]
-        print("%-24s %6.2f %6.1f %5.1f %6.1f %6.0f %6.1f %6.2f %6.2f %7s %6s %6.1f" % (
+        inval = os.path.exists(os.path.join(d, "INVALID"))
+        print("%-24s %6.2f %6.1f %5.1f %6.1f %6.0f %6.1f %6.2f %6.2f %7s %6s %6.1f%s" % (
             os.path.basename(d.rstrip("/"))[:24], x["fps"], x["proc"]["ut"] + x["proc"]["st"], x["proc"]["st"],
-            pool["ut"] + pool["st"], pool["inv"], pool["wait"], main["ut"] + main["st"], main["wait"], o[0], o[1], x["tpf"]))
+            pool["ut"] + pool["st"], pool["inv"], pool["wait"], main["ut"] + main["st"], main["wait"], o[0], o[1], x["tpf"],
+            "  INVALID" if inval else ""))
     print("(ms CPU per frame; p.inv = pool involuntary switches/frame; rqw = run-queue wait ms/frame; t/f = SPU tasks/frame)")
     ex = [(os.path.basename(d.rstrip("/"))[:24], extras(d, analyse(d)["flips"])) for d in dirs]
     if any(e for _, e in ex):
@@ -223,7 +225,61 @@ def table(dirs):
             print("shadow %s: " % name + " ".join("%s=%s" % (k[7:], e[k]) for k in sorted(e) if k.startswith("shadow_")))
 
 
+def ols_effect(rows):
+    """rows: (segment index, factor 0/1, value). Fits value = a + b*segment + c*factor; returns (c, se, b, n)."""
+    n = len(rows)
+    if n < 4 or len(set(r[1] for r in rows)) < 2:
+        return None
+    X = [[1.0, float(r[0]), float(r[1])] for r in rows]
+    y = [r[2] for r in rows]
+    A = [[sum(X[k][i] * X[k][j] for k in range(n)) for j in range(3)] for i in range(3)]
+    a, b, c = A[0]; d, e, f = A[1]; g, h, i = A[2]
+    det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g)
+    if abs(det) < 1e-12:
+        return None
+    inv = [[(e * i - f * h) / det, (c * h - b * i) / det, (b * f - c * e) / det],
+           [(f * g - d * i) / det, (a * i - c * g) / det, (c * d - a * f) / det],
+           [(d * h - e * g) / det, (b * g - a * h) / det, (a * e - b * d) / det]]
+    rhs = [sum(X[k][q] * y[k] for k in range(n)) for q in range(3)]
+    beta = [sum(inv[r][q] * rhs[q] for q in range(3)) for r in range(3)]
+    res = [y[k] - sum(beta[q] * X[k][q] for q in range(3)) for k in range(n)]
+    s2 = sum(v * v for v in res) / (n - 3) if n > 3 else float("nan")
+    return beta[2], (s2 * inv[2][2]) ** 0.5, beta[1], n
+
+
+def fits(run_dir):
+    """Time-term fits over an eng_abrun.sh run: slots vs pool (exact floats) and approx vs exact (slots on),
+    per CPU set, for fps and process CPU per frame; INVALID segments are left out."""
+    segs = []
+    for d in sorted(os.listdir(run_dir)):
+        m = re.match(r"seg(\d+)_m(\d+)_c([^_]+)_x(\d)", d)
+        if not m or not os.path.exists(os.path.join(run_dir, d, "cpu1.txt")):
+            continue
+        if os.path.exists(os.path.join(run_dir, d, "INVALID")):
+            print("  %s: INVALID (%s)" % (d, open(os.path.join(run_dir, d, "INVALID")).read().strip()))
+            continue
+        fl = re.search(r"flips=(\d+)", open(os.path.join(run_dir, d, "result.txt")).read())
+        if not fl or int(fl.group(1)) == 0:
+            print("  %s: INVALID (0 flips)" % d)
+            continue
+        x = analyse(os.path.join(run_dir, d))
+        segs.append((int(m.group(1)), int(m.group(2)), m.group(3), int(m.group(4)), x["fps"],
+                     x["proc"]["ut"] + x["proc"]["st"]))
+    for cpus in sorted(set(s[2] for s in segs)):
+        for name, sel, fac in (("slots vs pool (exact)", lambda s: s[3] == 0, lambda s: 1 if s[1] > 0 else 0),
+                               ("approx vs exact (slots on)", lambda s: s[1] > 0, lambda s: s[3])):
+            rows = [s for s in segs if s[2] == cpus and sel(s)]
+            for label, idx in (("fps", 4), ("proc ms/frame", 5)):
+                r = ols_effect([(s[0], fac(s), s[idx]) for s in rows])
+                if r:
+                    print("cpus %-8s %-27s %-14s effect %+7.2f (se %.2f, t %+.1f), drift %+.2f/segment, n=%d"
+                          % (cpus, name, label, r[0], r[1], r[0] / r[1] if r[1] else float("nan"), r[2], r[3]))
+
+
 if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "--fit":
+        fits(sys.argv[2])
+        sys.exit(0)
     if len(sys.argv) > 1 and sys.argv[1] == "--table":
         table(sys.argv[2:])
         sys.exit(0)
