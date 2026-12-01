@@ -2207,7 +2207,9 @@ static int vk_create_swapchain(void)
 
     s_vk.sc_extent = ext;
     s_vk.sc_count = n;
-    VK_LOG("window swapchain %ux%u, %u images, format %d\n", ext.width, ext.height, n, (int)fmt.format);
+    VK_LOG("window swapchain %ux%u, %u images, format %d (surface %ux%u, transform 0x%x of 0x%x, pre 0x%x)\n",
+           ext.width, ext.height, n, (int)fmt.format, caps.currentExtent.width, caps.currentExtent.height,
+           (unsigned)caps.currentTransform, (unsigned)caps.supportedTransforms, (unsigned)transform);
     return 0;
 }
 
@@ -2233,6 +2235,38 @@ static int vk_window_hidden(void)
     if (vk_window_minimized()) return 1;
     vk_window_drawable_size(&w, &h);
     return w <= 0 || h <= 0;
+}
+
+/* B4S: whether a present's result means the swapchain must be made again, with the reason in the log (at most
+ * one line a second, with the count since the last one). Out of date or lost: always. VK_SUBOPTIMAL_KHR: only
+ * when the surface's size is no longer the swapchain's. Android reports SUBOPTIMAL on every present while the
+ * swapchain's preTransform (identity) differs from the display's transform hint -- a portrait-native phone held
+ * in landscape -- and the compositor then rotates the frame itself; remaking the swapchain for it every frame
+ * (the 0.1.1 X6 run: 1081 swapchains in 1025 flips) cost a device idle and a reallocation per frame. */
+static int vk_present_needs_rebuild(VkResult r)
+{
+    const char* why = NULL;
+    VkSurfaceCapabilitiesKHR caps;
+    if (VK_SURFACE_GONE(r)) {
+        why = r == VK_ERROR_OUT_OF_DATE_KHR ? "out of date" : "surface lost";
+    } else if (r == VK_SUBOPTIMAL_KHR) {
+        if (pvkGetPhysicalDeviceSurfaceCapabilitiesKHR(s_vk.phys, s_vk.surface, &caps) != VK_SUCCESS)
+            why = "suboptimal, no surface capabilities";
+        else if (caps.currentExtent.width != 0xFFFFFFFFu &&
+                 (caps.currentExtent.width != s_vk.sc_extent.width || caps.currentExtent.height != s_vk.sc_extent.height))
+            why = "suboptimal, surface size changed";
+    }
+    if (!why) return 0;
+    static double last;
+    static unsigned count;
+    ++count;
+    const double now = vk_now_seconds();
+    if (now - last >= 1.0) {
+        VK_LOG("swapchain remade (%s, VkResult %d; %u since the last note)\n", why, (int)r, count);
+        last = now;
+        count = 0;
+    }
+    return 1;
 }
 
 static void vk_swapchain_lost(void)
@@ -2355,7 +2389,7 @@ static void vk_present_window(void)
     r = vk_queue_present(&pi);
     if (s_vk.fps_on && (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR))
         metal_frame_rate_presented(&s_vk.fps, vk_now_seconds());
-    if (VK_SURFACE_GONE(r) || r == VK_SUBOPTIMAL_KHR) vk_swapchain_lost();
+    if (vk_present_needs_rebuild(r)) vk_swapchain_lost();
     else if (r != VK_SUCCESS) VK_LOG("vkQueuePresentKHR failed (VkResult %d)\n", (int)r);
 }
 
@@ -2546,7 +2580,7 @@ static void vk_present_direct_end(VkCommandBuffer cb)
             .swapchainCount = 1, .pSwapchains = &s_vk.swapchain, .pImageIndices = &idx,
         };
         VkResult r = vk_queue_present(&pi);
-        if (VK_SURFACE_GONE(r) || r == VK_SUBOPTIMAL_KHR) vk_swapchain_lost();
+        if (vk_present_needs_rebuild(r)) vk_swapchain_lost();
         else if (r != VK_SUCCESS) VK_LOG("vkQueuePresentKHR failed (VkResult %d)\n", (int)r);
     }
 }
@@ -3262,7 +3296,7 @@ static int vk_pt_show(void* user, uint32_t slot, rsx_present_show_timing* timing
             .swapchainCount = 1, .pSwapchains = &s_vk.swapchain, .pImageIndices = &idx,
         };
         const VkResult r = vk_queue_present(&pi);
-        if (VK_SURFACE_GONE(r) || r == VK_SUBOPTIMAL_KHR) vk_swapchain_lost();
+        if (vk_present_needs_rebuild(r)) vk_swapchain_lost();
         else if (r != VK_SUCCESS) VK_LOG("present thread: vkQueuePresentKHR failed (VkResult %d)\n", (int)r);
     }
     timing->blit_ns = rsx_present_thread_now() - t1;
