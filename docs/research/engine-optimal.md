@@ -635,39 +635,86 @@ and no FIFO resync:
 
 ## 12. Queued measurements
 
-**Status at hand-off (2026-12-01):** `<build-host>` came back late in the session. `~/ag/engine` is set up
-(`tools/research/rn_eng_setup.sh`), the sx variant (slots + audio xfloat switch) is built by relinking
-the shared base build (`rn_eng_build.sh`, md5 ce300f82...), and the locked run `rn_ab1`
-(`rn_eng_ab1.sh`: A/A + 3 pairs pool/slots, 3 pairs exact/approximate audio floats, 3 pairs pool/slots on
-2 vCPUs; st021 with patch+DLC) is **queued on `flock -x`** behind the MERGE/APK3 NDK builds (`flock -s`)
-and their queued measurements. It runs unattended when it gets the lock; results land in
-`~/ag/engine/runs/rn_ab1/` (`segments.txt`, per-segment `report.txt`). Fetch and summarise:
-`scp -r <build-host>:...` is awkward through cmd.exe, so in WSL: `cp -r ~/ag/engine/runs/rn_ab1
-/mnt/c/Users/user/` then `scp -r `<build-host>`:rn_ab1 F:/basara_work/eng_runs/` and
-`python tools/research/eng_report.py --table F:/basara_work/eng_runs/rn_ab1/seg*/`. Cancel with
-`pkill -f rn_eng_ab1.sh` (WSL on `<build-host>`) if the slot is needed.
+**Status (2026-12-01, round 3).** The `<build-host>` list is done:
+- the locked run `rn_ab1` (§10.6);
+- the research changes ported onto the merged tree (`research/x6-build`, applied by
+  `apply_spu_slots.py` / `apply_spu_xfloat.py` to the merged tree's ps3recomp);
+- the Android build;
+- the arm64 unit tests (qemu-aarch64);
+- the merged-tree x86 smoke A/B with the 2-thread rerun (§10.7).
 
-### Still to do (originally blocked: `<build-host>` offline, X6 off limits)
+Not done: the st020 (no patch/DLC) baseline on `<build-host>` (REVIEW R3). It is not on the readiness list, and the
+X6 session measures the phone's own data set directly.
 
-**`<build-host>` (when back; own workspace `~/ag/engine`, `flock -s` to build, `flock -x` to measure):**
-1. Port `research/spu-slots` and `research/spu-xfloat` onto the merged tree (`python3 tools/research/
-   apply_spu_slots.py ~/ag/engine/ps3recomp`; the xfloat change is a plain patch of `spu_helpers.h` and
-   `spu_workload.c`), build x86 with `-DPS3RECOMP_SPU_EXTRA...` as in `rn_ag_setup.sh` plus, for the audio
-   programs, `-DSPU_XFLOAT_APPROX_SWITCH` on the `spu_3cf4c9b0...` and `flashpic` TUs.
-2. The baseline on the phone's data set (no patch/DLC → st020; REVIEW R3), then
-   `eng_abrun.sh` ABBA segments: pool vs slots 6, and xfloat 0/1, on all cores and on `taskset -c 0,1`.
-3. Android build of the same (`-DPORT_RECOMP_OPT=-O1;-g0 -DPORT_ANDROID_CPU=cortex-a78`).
+What remains is the X6 session. **The phone is off limits until the user frees it.** Nothing below has run
+on it.
 
-**X6 (only when the user allows): `tools/x6_abrun.sh` (written, dry-run tested under mksh with a fake
-game, not run on the phone) and `tools/x6_abreport.py` implement the list below** (REVIEW R19). Earlier
-wording, kept for the record: `tools/x6_battle.sh` (now with the real window), with env
-`PS3RECOMP_SPU_TASK_SLOTS_CTL=/data/local/tmp/b4s/ps3/run/slots.ctl` and
-`PS3RECOMP_SPU_XFLOAT_CTL=.../xfloat.ctl` so one boot can alternate modes; record per segment:
-- `utime/stime`, `minflt/majflt`, `voluntary/nonvoluntary_ctxt_switches`, `schedstat` run delay per
-  thread (the fields `eng_battle.sh` snapshots), and `/proc/vmstat` deltas (`pgscan_direct`,
-  `allocstall*`, `pswpin/out`: the phone had 3.4 GB in swap);
-- `scaling_cur_freq`/`scaling_max_freq` of cpu4-7 every 5 s;
-- `simpleperf record -g -t <pool tid>` for 10 s in a pool segment, to attribute the 86 ms/frame of sys;
-- configs to compare: slots 4 on cpu4-7; slots 6 unpinned; slots 4 on cpu4-7 + audio/minor threads on
-  cpu0-3; xfloat 1 on the audio programs.
-- Run it as the APK (top-app cgroup) or note the cgroup (`/proc/<pid>/cgroup`), as REVIEW R3.5 asks.
+### The X6 session (ready, not run)
+
+**Binary.** `F:\basara_work\eng_x6\MyGameRecomp.x6.stripped`, md5 `c18ce96d51f15be271aa9b97d0ccb5bc`, 364 MB.
+Not in the repo: it is derived from the game.
+- Source: `research/x6-build` `86e16a8`, built on `<build-host>` in `~/ag/engx6` with
+  `tools/research/rn_x6_build.sh`.
+- Toolchain: NDK r28c, `-O1 -g0`, `-mcpu=cortex-a78`, android-30.
+- Engine: the merged tree plus slots v2, xfloat v2, audio-stats and thread names. xfloat v2 is compiled
+  with `-DSPU_XFLOAT_APPROX_SWITCH` into the MultiStream, flashATRAC and I3DL2 TUs only; the configure
+  checks that the define is present.
+- A first build (md5 `f0aadfd1…`) lost that define to a CMake ordering bug (`25c5a9c`). It was never
+  copied off `<build-host>`.
+
+**Phone state before starting** (REVIEW R24):
+- the user's permission;
+- ≥ 2 GB `MemAvailable`, little swap, ARMSX3 and the PS4 app closed;
+- free space for hdd1, the logs and the 364 MB binary (the script aborts below 250 MB);
+- start cool: cpu4 `scaling_max_freq` back at 2.4 GHz, as `x6_battle_host.sh` waits for;
+- the same charging and screen state for every run.
+
+The script records the cgroup itself.
+
+**1. Push** (Git Bash on this PC):
+```
+A=/f/android-sdk/platform-tools/adb.exe; S=<serial>; P=/data/local/tmp/b4s/ps3
+MSYS_NO_PATHCONV=1 $A -s $S push F:/basara_work/eng_x6/MyGameRecomp.x6.stripped $P/MyGameRecomp.x6
+MSYS_NO_PATHCONV=1 $A -s $S push F:/basara_work/B4S-PS3/tools/x6_abrun.sh $P/x6_abrun.sh
+MSYS_NO_PATHCONV=1 $A -s $S shell "chmod 755 $P/MyGameRecomp.x6; md5sum $P/MyGameRecomp.x6"
+```
+
+**2. Session 1: in-run A/B, one boot** (~35 min: route ~4 min, 300 s warm-up in battle, 42 segments of 30 s).
+- An A/A pool pair.
+- 3 ABBA blocks of pool vs 6 slots.
+- 2 ABBA blocks of 4 vs 6 slots.
+- 3 ABBA blocks of approximate vs exact audio floats.
+- Confined to cpu0-6 (`7f`): one block of pool vs slots and one of approximate vs exact.
+
+On all cores the slot workers run on the A78s (`SLOT_MASK=f0`); when confined they run on cpu4-6 (`:70`).
+```
+SEGS="0:ff:0 0:ff:0 0:ff:0 6:ff:0 6:ff:0 0:ff:0 0:ff:0 6:ff:0 6:ff:0 0:ff:0 0:ff:0 6:ff:0 6:ff:0 0:ff:0 4:ff:0 6:ff:0 6:ff:0 4:ff:0 4:ff:0 6:ff:0 6:ff:0 4:ff:0 6:ff:1 6:ff:0 6:ff:0 6:ff:1 6:ff:1 6:ff:0 6:ff:0 6:ff:1 6:ff:1 6:ff:0 6:ff:0 6:ff:1 0:7f:0:70 6:7f:0:70 6:7f:0:70 0:7f:0:70 6:7f:1:70 6:7f:0:70 6:7f:0:70 6:7f:1:70"
+MSYS_NO_PATHCONV=1 $A -s $S shell "cd $P/run && X6_BIN=$P/MyGameRecomp.x6 PS3RECOMP_SPU_TASK_CPUS=4-7 SLOT_MASK=f0 setsid nohup sh $P/x6_abrun.sh s1 30 '$SEGS' 300 > $P/run/x6_ab_s1.out 2>&1 < /dev/null &"
+```
+Follow progress with `$A -s $S shell cat $P/run/x6_ab_s1.out`. After `done`:
+```
+mkdir -p F:/basara_work/eng_runs/x6_ab_s1
+MSYS_NO_PATHCONV=1 $A -s $S pull $P/run/ab_s1/. F:/basara_work/eng_runs/x6_ab_s1
+MSYS_NO_PATHCONV=1 $A -s $S pull $P/run/x6_ab_s1.out F:/basara_work/eng_runs/x6_ab_s1/
+python -I F:/basara_work/B4S-PS3/tools/x6_abreport.py F:/basara_work/eng_runs/x6_ab_s1
+```
+
+**3. The decision runs** (§11's rule): 3 separate 10-min runs confined to cpu0-6, with a cool-down
+between them.
+- Use the configuration session 1 favours. The default is 6 slots on cpu4-6 with approximate audio floats.
+- Pull and report each run as above.
+- The result is the median fps, counting only runs with audio ≥ 98 % and no resync.
+- Report one all-core run (`6:ff:1`, `SLOT_MASK=f0`) alongside.
+```
+MSYS_NO_PATHCONV=1 $A -s $S shell "cd $P/run && X6_BIN=$P/MyGameRecomp.x6 PS3RECOMP_SPU_TASK_CPUS=4-6 SLOT_MASK=70 setsid nohup sh $P/x6_abrun.sh d1 600 '6:7f:1:70' 300 > $P/run/x6_ab_d1.out 2>&1 < /dev/null &"
+```
+(d2 and d3 are the same command with the tag changed.)
+
+**Nice to have** (REVIEW R24):
+- `simpleperf record -g -t <spupool tid>` for 10 s in a pool segment, to attribute the 86 ms/frame of sys;
+- main alone on cpu7 (R17), which needs a per-segment `taskset -p` on the main tid (not in the script);
+- a 10-min approximate-float soak on the PC, watching the non-finite counter.
+
+*History: before round 3, §12 listed the `<build-host>` steps (port the branches to the merged tree, the st020
+baseline (still open, see above), the Android build) and the X6 measurement list that `x6_abrun.sh` now implements: per-thread
+stat, schedstat and ctxt; vmstat; per-CPU stat; the cpu4-7 clock every 5 s; the cgroup.*
