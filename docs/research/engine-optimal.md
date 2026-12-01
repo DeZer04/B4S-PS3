@@ -478,7 +478,21 @@ pressure and in the APK's top-app cgroup.
   with them, the lifter work (VMX lowering first, then flags/locals) is worth doing and the gate is in
   reach; below ~28 fps, stop the PS3 base.
 
-## 12. Queued measurements (blocked: `<build-host>` offline, X6 off limits)
+## 12. Queued measurements
+
+**Status at hand-off (2026-12-01):** `<build-host>` came back late in the session. `~/ag/engine` is set up
+(`tools/research/rn_eng_setup.sh`), the sx variant (slots + audio xfloat switch) is built by relinking
+the shared base build (`rn_eng_build.sh`, md5 ce300f82...), and the locked run `rn_ab1`
+(`rn_eng_ab1.sh`: A/A + 3 pairs pool/slots, 3 pairs exact/approximate audio floats, 3 pairs pool/slots on
+2 vCPUs; st021 with patch+DLC) is **queued on `flock -x`** behind the MERGE/APK3 NDK builds (`flock -s`)
+and their queued measurements. It runs unattended when it gets the lock; results land in
+`~/ag/engine/runs/rn_ab1/` (`segments.txt`, per-segment `report.txt`). Fetch and summarise:
+`scp -r <build-host>:...` is awkward through cmd.exe, so in WSL: `cp -r ~/ag/engine/runs/rn_ab1
+/mnt/c/Users/user/` then `scp -r `<build-host>`:rn_ab1 F:/basara_work/eng_runs/` and
+`python tools/research/eng_report.py --table F:/basara_work/eng_runs/rn_ab1/seg*/`. Cancel with
+`pkill -f rn_eng_ab1.sh` (WSL on `<build-host>`) if the slot is needed.
+
+### Still to do (originally blocked: `<build-host>` offline, X6 off limits)
 
 **`<build-host>` (when back; own workspace `~/ag/engine`, `flock -s` to build, `flock -x` to measure):**
 1. Port `research/spu-slots` and `research/spu-xfloat` onto the merged tree (`python3 tools/research/
