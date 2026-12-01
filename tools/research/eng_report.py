@@ -216,7 +216,7 @@ def table(dirs):
                   g("slots_qwait_us_mean", "%.0f")))
         print("(audio: port blocks/s consumed and with data, real time = 187.5 per port; ovf/f, blk/f = slot valve "
               "and blocking-wait releases per frame; qwait = mean queue wait in us)")
-        sh = [(n, e) for n, e in ex if any(k.startswith("shadow_") for k in e)]
+        sh = [(n, e) for n, e in ex if any(k.startswith("shadow_") and k.endswith("_lanes") and e[k] for k in e)]
         for name, e in sh:
             print("shadow %s: " % name + " ".join("%s=%s" % (k[7:], e[k]) for k in sorted(e) if k.startswith("shadow_")))
 
