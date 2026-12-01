@@ -1309,31 +1309,46 @@ static spu_task_slots s_spu_slots = { .mu = PTHREAD_MUTEX_INITIALIZER, .mon_cv =
 __thread spu_slot_worker* spu_slots_self;
 __thread spu_task_slots*  spu_slots_self_pool;
 static __thread int s_slot_block_depth;
+/* PS3RECOMP_SPU_TASK_SLOTS_CTL=<file>: the file holds N and is re-read every 250 ms, so one run can switch
+ * between the task pool (0) and N slots for an in-run A/B. */
 static int spu_task_slots_enabled(void)
 {
     static int on = -1;
+    static const char* ctl;
+    static uint64_t next_ns;
     int v = __atomic_load_n(&on, __ATOMIC_ACQUIRE);
-    if (v >= 0) return v;
+    if (v >= 0 && (!ctl || spu_slots_now_ns() < __atomic_load_n(&next_ns, __ATOMIC_RELAXED))) return v;
     pthread_mutex_lock(&s_spu_slots.mu);
+    int n;
     if (on < 0) {
         const char* e = ps3_env_once("PS3RECOMP_SPU_TASK_SLOTS");
-        int n = e ? atoi(e) : 0;
-        if (n > 0) {
-            const char* sp = ps3_env_once("PS3RECOMP_SPU_TASK_SPIN_US");
-            const char* st = ps3_env_once("PS3RECOMP_SPU_TASK_STALL_MS");
-            s_spu_slots.slots = (unsigned)n;
-            s_spu_slots.spin_us = sp ? (unsigned)atoi(sp) : 50u;
-            s_spu_slots.stall_ms = st ? (unsigned)atoi(st) : 4u;
-            s_spu_slots.idle_ms = 2000u;
-            s_spu_slots.stack_size = (size_t)256u << 20;
-            spu_slots_parse_cpus(&s_spu_slots, ps3_env_once("PS3RECOMP_SPU_TASK_CPUS"));
-            fprintf(stderr, "[spu_workload] SPU task slots: %u (spin %u us, stall %u ms, cpus %s)\n", s_spu_slots.slots,
-                    s_spu_slots.spin_us, s_spu_slots.stall_ms, s_spu_slots.have_cpus ? "pinned" : "any");
-        }
-        __atomic_store_n(&on, n > 0, __ATOMIC_RELEASE);
+        const char* sp = ps3_env_once("PS3RECOMP_SPU_TASK_SPIN_US");
+        const char* st = ps3_env_once("PS3RECOMP_SPU_TASK_STALL_MS");
+        n = e ? atoi(e) : 0;
+        ctl = ps3_env_once("PS3RECOMP_SPU_TASK_SLOTS_CTL");
+        s_spu_slots.slots = n > 0 ? (unsigned)n : 1u;
+        s_spu_slots.spin_us = sp ? (unsigned)atoi(sp) : 50u;
+        s_spu_slots.stall_ms = st ? (unsigned)atoi(st) : 4u;
+        s_spu_slots.idle_ms = 2000u;
+        s_spu_slots.stack_size = (size_t)256u << 20;
+        spu_slots_parse_cpus(&s_spu_slots, ps3_env_once("PS3RECOMP_SPU_TASK_CPUS"));
+    } else {
+        n = on ? (int)s_spu_slots.slots : 0;
     }
+    if (ctl && spu_slots_now_ns() >= next_ns) {
+        FILE* f = fopen(ctl, "r");
+        int m;
+        if (f) { if (fscanf(f, "%d", &m) == 1) n = m; fclose(f); }
+        __atomic_store_n(&next_ns, spu_slots_now_ns() + 250000000ull, __ATOMIC_RELAXED);
+    }
+    if (on < 0 || on != (n > 0) || (n > 0 && (unsigned)n != s_spu_slots.slots))
+        fprintf(stderr, "[spu_workload] SPU task slots: %d (spin %u us, stall %u ms, cpus %s)%s\n", n > 0 ? n : 0,
+                s_spu_slots.spin_us, s_spu_slots.stall_ms, s_spu_slots.have_cpus ? "pinned" : "any",
+                n > 0 ? "" : " -> off: the task pool runs new tasks");
+    if (n > 0) s_spu_slots.slots = (unsigned)n;
+    __atomic_store_n(&on, n > 0, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&s_spu_slots.mu);
-    return on;
+    return n > 0;
 }
 /* A task about to block in the OS gives its run slot to a queued task (nesting-safe). */
 void spu_task_slots_block_begin(void)
