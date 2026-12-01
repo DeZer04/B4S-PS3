@@ -34,7 +34,7 @@ Labels used below: **[M]** measured (with the source), **[E]** estimated (with t
   one A78 kept for RSX**; the spread is the unknown X6 slots effect and the audio's real-time load
   (1.07-1.31 A78-s/s with hardened approximate floats).
 - **Merged-tree smoke on `<build-host>`** (§10.7, round 4): no wedge or resync in 18 segments, including six on 2
-  threads (the R21 rerun with `GCM_PARK_GRACE_MS=5000`); slots vs pool +6.8 fps and −22 % process CPU on 16
+  threads (the R21 rerun with `GCM_PARK_GRACE_MS=5000`); slots vs pool +6.8 fps and −30 % process CPU on 16
   threads, +4.9 fps on 2. **The exact-mode audio filled only 61-83 % of its blocks even with idle cores;
   approximate floats 98-99 %** (at −3 fps, the cost of the audio work that exact mode skipped). The audio is one
   serial chain, so on the X6 it must fit in one core.
@@ -594,13 +594,13 @@ static bionic, `-mcpu=cortex-a78`, plus a glibc aarch64 cross build of the slots
 - Scene: the route on `<build-host>`'s save reached **st016** (patch + DLC), not st021. 16 threads, and cpus 0,2 for the
   2-thread segments.
 
-| | segments | fps | process ms/frame | tasks/frame | audio blocks/s with data |
+| | segments | fps | process ms/frame (schedstat) | tasks/frame | audio blocks/s with data |
 |---|---|---|---|---|---|
-| 16 thr, pool | 1, 2, 4, 5, 17, 18 | 48.97-53.27 | 66.0-75.6 | 38.7-40.3 | 115-124 (61-66 %) |
-| 16 thr, 6 slots, exact | 3, 6, 8, 9 | 57.02-59.01 | 52.1-56.9 | 37.9-39.7 | 148-156 (79-83 %) |
-| 16 thr, 6 slots, approx | 7, 10 | 54.71, 56.29 | 57.4, 53.9 | 39.8, 38.8 | 183.4, 186.2 (98-99 %) |
-| 2 thr, pool | 11, 14, 15 | 39.51-41.04 | 39.2-41.1 | 39.0-39.7 | 98-105 |
-| 2 thr, 6 slots | 12, 13, 16 | 42.34-46.33 | 38.7-42.3 | 37.8-39.0 | 103-113 |
+| 16 thr, pool | 1, 2, 4, 5, 17, 18 | 48.97-53.27 | 78.7-88.6 | 38.7-40.3 | 115-124 (61-66 %) |
+| 16 thr, 6 slots, exact | 3, 6, 8, 9 | 57.02-59.01 | 56.5-61.3 | 37.9-39.7 | 148-156 (79-83 %) |
+| 16 thr, 6 slots, approx | 7, 10 | 54.71, 56.29 | 62.8, 59.2 | 39.8, 38.8 | 183.4, 186.2 (98-99 %) |
+| 2 thr, pool | 11, 14, 15 | 39.51-41.04 | 46.7-48.5 | 39.0-39.7 | 98-105 |
+| 2 thr, 6 slots | 12, 13, 16 | 42.34-46.33 | 34.3-40.9 | 37.8-39.0 | 103-113 |
 
 - **No wedge, no crash.** 0 `FIFO resync` in the whole log, no INVALID segment, every segment flipped, including
   the six 2-thread ones at the starvation that wedged `rn_ab1` (main's run-queue wait 10.6-14.2 ms/frame, the
@@ -612,13 +612,17 @@ static bionic, `-mcpu=cortex-a78`, plus a glibc aarch64 cross build of the slots
   `spurs_kernel`. There is no `raw spu` thread on the merged tree: MultiStream runs as a long-lived SPURS task
   and keeps one `spupool` thread (11.5-16.6 ms/frame, against ≤ 3.3 for any other pool or slot thread).
   `x6_abreport.py` now counts that thread as audio.
-- **Slots vs pool (time-term fits): 16 threads +6.78 fps (se 0.80, t 8.5), process −15.4 ms/frame (−22 %, t
-  −9.6); 2 threads +4.92 fps (se 0.66, t 7.5), process n.s.** Unlike the pre-merge local starved arm (§10.4),
+- **Slots vs pool (time-term fits): 16 threads +6.78 fps (se 0.80, t 8.5), process −25.2 ms/frame (−30 %, se
+  2.3, t −11.0); 2 threads +4.92 fps (se 0.66, t 7.5), process −10.0 ms/frame (se 2.1, t −4.9).** Unlike the pre-merge local starved arm (§10.4),
   the merged tree gains fps when starved too: the pool's run-queue wait is 264-275 ms/frame there, the slots'
   35-39.
 - A/A spread: 51.89/48.97 at the start, 53.27/50.48 at the end (−3 fps within each pair). The pool arm is
-  noisier than the slots arm. The `<build-host>` WSL of this boot charged all thread time as system time (utime 0),
-  so only totals are used.
+  noisier than the slots arm.
+- **CPU numbers corrected (REVIEW R34).** The harness split `/proc/*/stat` on blanks, and the new thread names
+  have spaces ("ppu main", "rsx frame", "ppu nativeFiber Thread"), so every field after the name shifted: the
+  first version of this section printed utime only (−22 %) and lost main's and nativeFiber's time. All CPU
+  numbers here are from schedstat run time (exact totals, no user/sys split); fps, tasks/frame, the audio
+  statistics and the pool/slot threads were never affected. The harnesses now parse after the last ')'.
 
 **The audio does not keep real time in exact mode, even with idle cores** (stop-and-look, REVIEW R30.5):
 - Blocks with data per second: pool 61-66 %, slots 79-83 %, approximate 98-99 %. Per second the exact
@@ -631,7 +635,7 @@ static bionic, `-mcpu=cortex-a78`, plus a glibc aarch64 cross build of the slots
   dispatch; the pool arm, with slower dispatch, fills fewer blocks than the slots arm). The pre-merge local
   run (`ab_v2_1`, st018) filled 187.4 with idle cores; whether the host, the scene or the merged tree makes the
   difference is not separated [open].
-- **Approximate floats: fps −3.01 (se 0.55, t −5.5), process +1.9 ms/frame (n.s.), audio thread −14 to −18 %.** The
+- **Approximate floats: fps −3.01 (se 0.55, t −5.5), process +2.8 ms/frame (se 1.4, t 2.0), audio thread −14 to −18 %.** The
   sign is explained by the fill: with ~33 more blocks/s actually produced, main (+0.9-1.1 ms/frame),
   nativeFiber (+0.7-0.8), the slot threads (+0.3-0.4 each) and `snddrv_ms_update_thread` (+0.6) do the audio
   work that exact mode skipped. On `<build-host>` the frame is main-bound, so that work costs fps. This is not a
@@ -712,6 +716,22 @@ and no FIFO resync:
 - Report all-core alongside. The GPU (Adreno 710 at 720p; ARMSX3 is ~20 fps with rendering) can cap the
   result regardless of the CPU (REVIEW R10, APK3's work).
 
+**The audio branch (REVIEW R33, adopted).** The report prints, per segment and run, the audio thread's CPU per
+filled block (audio ms/frame × fps / blocks with data per second). Real time needs **≤ ~4.3 ms per block**
+(187.5 blocks/s at ≤ 80 % of one core). The audio is one serial chain, so this is a single-core limit that
+more cores do not lift.
+- Today's numbers (x6smoke, `<build-host>`, st016): approximate 3.6-3.8 ms per block (fills 98-99 %); exact 5.5-7.1
+  (fills 61-83 %).
+- **If no decision run fills ≥ 98 %, the result is a no-go for the PS3 base as it stands.** The audio DSP must
+  first become about (X6 ms per block / 4.3)× cheaper: a native MultiStream DSP, or the SPU lifter keeping
+  registers in locals (§9). The measured fps is then reported **only as an upper bound**, because dropped
+  audio frees CPU, including main's share of the audio work (§10.7).
+- Session 1 keeps its exact-mode segments. Their cost per block on the X6 calibrates the X6/PC ratio for this
+  code.
+- Context from APK3 (not this agent's measurement): APK 0.1.2 on the X6 at character select, with rendering,
+  ran 5.3 flips/s with cpu4 at 1.19 GHz. The audio was mixed in real time with 0 underruns and ~55 % of the
+  port blocks carried data. That is a menu, where silence is legitimate, so it says nothing yet about battle.
+
 ## 12. Queued measurements
 
 **Status (2026-12-01 ~12:00, after review round 4).**
@@ -730,12 +750,18 @@ Done on `<build-host>`:
   - `eng_oldps3recomp.tar`: `3230b0f6…165134`;
   - `eng_x6build.tar`: `e16d2de8…c7a70f`.
 
+Queued on `<build-host>` (REVIEW R33), running since 2026-12-01 11:57 (`tools/research/rn_eng_ctl.sh`, results in
+`~/ag/engine/ctl_{pre,merged}`): an exact-audio control, two boots on the same route from the same fresh save.
+One boot is the pre-merge shared base relinked with slots v2 and audio-stats; the other is the merged x86
+binary of x6smoke. Each runs A/A pool, then 2 ABBA blocks of pool vs 6 slots, all exact. It separates "merged
+tree" from "host or stage" for the exact-mode audio shortfall.
+
 Not done:
 - the st020 (no patch/DLC) baseline on `<build-host>` (REVIEW R3). It is not on the readiness list, and the X6
   session measures the phone's own data set directly.
 
 What remains is the X6 session.
-- The user agreed to about 2-2.5 h of phone time.
+- The user agreed to the session. REVIEW R35 puts it at **~2.7-3.3 h**; the coordinator tells the user.
 - It starts only when the coordinator says the phone is free. APK3 has it now.
 - **Nothing below has run on the phone yet.**
 
@@ -754,11 +780,21 @@ Not in the repo: it is derived from the game.
 - Also in `F:\basara_work\eng_x6`: the static arm64 unit tests `t_slots` (md5 `939de6b5…`) and `t_xf`
   (`684c1ef6…`).
 
-**Driver.** `tools/x6_abhost.sh SERIAL check|push|tests|run|clean` (Git Bash). Every adb call carries
+**Driver.** `tools/x6_abhost.sh SERIAL gate|check|push|tests|run|clean` (Git Bash). Every adb call carries
 `-s SERIAL`, and the script stops unless that device is attached. The serial is **`<phone-serial>`**; never use the
 other attached phone.
 
-**Phone rules** (the coordinator's and REVIEW R24/R28):
+**Phone rules** (the coordinator's and REVIEW R24/R28/R31):
+- **The user leaves the phone awake, unlocked and on the home screen, and sets the screen timeout or
+  stay-awake themselves. The agent never changes it:** no key, tap, wake, unlock or settings change, ever.
+- **The phone-state gate** (`x6_abhost.sh gate`, read-only) requires the phone to be awake
+  (`mWakefulness=Awake`), no keyguard, dream or AOD showing, and the default home launcher in front. It runs
+  before `push`, `tests` and `run`, on every cool-down pass, and every 30 s while a run is followed.
+  - If it fails, or a field cannot be read, the script stops. During a run it first stops `x6_abrun.sh` and
+    the game.
+  - The coordinator then asks the user. Nothing is done to the phone to make the gate pass.
+- **Use only `x6_abhost.sh`.** `tools/x6_boot.sh` and `tools/x6pad.sh` (ARMSX3-era: `svc power`, `settings`,
+  `input`, screencap) are never part of this session.
 - The B4S, B4S-PS3 and ARMSX3 apps are not running (`pidof`, checked by `check` and before every `run`).
 - MemAvailable ≥ 2 GB at the start. `x6_abrun.sh` aborts at < 500 MB or a battery above 45 °C.
 - `run` waits for a cool phone: cpu4 cap ≥ 2.3 GHz, CPU zone < 45 °C, battery < 40 °C; at most 30 min.
@@ -770,6 +806,7 @@ other attached phone.
 **0. Check, push, unit tests.**
 ```
 cd F:/basara_work/B4S-PS3; S=<phone-serial>
+bash tools/x6_abhost.sh $S gate          # read-only: awake, unlocked, home in front; stop if not
 bash tools/x6_abhost.sh $S check
 bash tools/x6_abhost.sh $S push          # md5 of the binary checked on the phone
 bash tools/x6_abhost.sh $S tests         # t_slots, t_xf on the phone: must print "all passed"
@@ -783,6 +820,10 @@ bash tools/x6_abhost.sh $S tests         # t_slots, t_xf on the phone: must prin
 - Approximate vs exact audio floats: 3 ABBA blocks.
 - Confined to cpu0-6 (`7f`), slots on cpu4-6 (`:70`): one block each of pool vs slots, **4 vs 6 slots**
   (REVIEW R28.4) and approximate vs exact.
+- Slot workers retire when idle, and new ones pin themselves to `PS3RECOMP_SPU_TASK_CPUS` (4-7), not to the
+  segment's slot mask. So `x6_abrun.sh` re-pins them after the settle, and marks a segment INVALID if any
+  `spuslot` thread is outside the slot mask at its end (REVIEW R32). A confined segment can therefore not run
+  a slot worker on cpu7 unnoticed.
 
 On all cores the slot workers run on the A78s (`SLOT_MASK=f0`).
 ```
@@ -798,7 +839,8 @@ PHONE_ENV="X6_BIN=/data/local/tmp/b4s/ps3/MyGameRecomp.x6 PS3RECOMP_SPU_TASK_CPU
   shipping package, which is what the go/no-go needs (REVIEW R28.5). A `:ff` slots block was left out for time.
 
 **2. The decision runs** (§11's rule): 3 separate 10-min runs, confined to cpu0-6, with approximate floats.
-- N slots comes from session 1's confined 4-vs-6 block. 6 is the default if that block does not separate them.
+- **N slots comes from session 1's confined 4-vs-6 block** (REVIEW R35). N = 4 if that block's fps fit favours
+  4 with |t| ≥ 2; otherwise N = 6. Substitute N below.
 - `run` cools the phone before each one.
 - The result is the median fps, counting only runs with audio ≥ 98 % of 187.5 blocks/s with data and no
   resync. CHG (a moving cap) is information only in these single-config runs (REVIEW R28.3).
@@ -806,13 +848,14 @@ PHONE_ENV="X6_BIN=/data/local/tmp/b4s/ps3/MyGameRecomp.x6 PS3RECOMP_SPU_TASK_CPU
 ```
 for k in 1 2 3; do
   PHONE_ENV="X6_BIN=/data/local/tmp/b4s/ps3/MyGameRecomp.x6 PS3RECOMP_SPU_TASK_CPUS=4-6 SLOT_MASK=70" \
-    bash tools/x6_abhost.sh $S run d$k 600 "6:7f:1:70" 300
+    bash tools/x6_abhost.sh $S run d$k 600 "N:7f:1:70" 300      # N = 4 or 6, see above
 done
 PHONE_ENV="X6_BIN=/data/local/tmp/b4s/ps3/MyGameRecomp.x6 PS3RECOMP_SPU_TASK_CPUS=4-7 SLOT_MASK=f0" \
   bash tools/x6_abhost.sh $S run a1 600 "6:ff:1" 300
 bash tools/x6_abhost.sh $S clean
 ```
-Each run takes ~4 + 5 + 10 min plus a 10-20 min cool-down, so ~2-2.5 h in all with session 1 (REVIEW R28.9).
+Each run takes ~4 + 5 + 10 min plus a 10-20 min cool-down. With session 1 (~40 min plus its cool-down) that
+is **~2.7-3.3 h in all** (REVIEW R35; R28.9's 2-2.5 h left out the all-core run).
 
 **Nice to have** (REVIEW R24):
 - `simpleperf record -g -t <spupool tid>` for 10 s in a pool segment, to attribute the 86 ms/frame of sys;

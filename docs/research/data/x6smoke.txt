@@ -1,26 +1,28 @@
 # x6smoke: merged-tree x86 smoke A/B on <build-host> (2026-12-01 11:11-11:28), binary md5 9853c3278892db67fb3b55cdeb6cdee4
-# st016 + patch/DLC, 18 x 25 s, GCM_PARK_GRACE_MS=5000, flock -x -o; segments MODE:CPUS:XF
+# st016 + patch/DLC, 18 x 25 s, GCM_PARK_GRACE_MS=5000, flock -x -o; segments MODE:CPUS:XF (cpus 0-2 = cpus 0,2)
+# CPU from schedstat run time (review R34: the snapshot's stat fields were split on blanks, thread names have spaces)
 # pid=375821 bin=/home/<builduser>/ag/engx6/build-linux/MyGameRecomp seg=25 segs=0:all:0 0:all:0 6:all:0 0:all:0 0:all:0 6:all:0 6:all:1 6:all:0 6:all:0 6:all:1 0:0,2:0 6:0,2:0 6:0,2:0 0:0,2:0 0:0,2:0 6:0,2:0 0:all:0 0:all:0
 segment                     fps   proc   sys   pool  p.inv  p.rqw   main  m.rqw     2nd    3rd    t/f
-seg01_m0_call_x0          51.89   70.6  70.6   47.2    101   20.4  12.24   0.23     7.2    2.8   39.7
-seg02_m0_call_x0          48.97   75.6  75.6   50.1     78   20.9  13.30   0.24     7.8    3.0   38.9
-seg03_m6_call_x0          57.02   56.9  56.9   33.3      0    0.0  11.47   0.01     6.6    2.6   37.9
-seg04_m0_call_x0          51.44   69.1  69.1   57.8    960   17.4  12.15   0.28     7.2    2.6   38.7
-seg05_m0_call_x0          51.30   69.5  69.5   56.1    788   16.3  12.26   0.25     7.3    2.6   40.3
-seg06_m6_call_x0          57.97   55.9  55.9   33.1      0    0.0  11.20   0.01     6.5    2.6   39.0
-seg07_m6_call_x1          54.71   57.4  57.4   32.4      0    0.0  12.06   0.01     7.1    2.8   39.8
-seg08_m6_call_x0          57.61   55.7  55.7   33.0      0    0.0  11.21   0.01     6.4    2.6   39.2
-seg09_m6_call_x0          59.01   52.1  52.1   30.4      0    0.0  10.91   0.01     6.2    2.4   39.7
-seg10_m6_call_x1          56.29   53.9  53.9   30.4      0    0.0  11.53   0.01     6.9    2.6   38.8
-seg11_m0_c0-2_x0          41.04   39.2  39.2   29.6   6303  263.7   7.08  13.45     5.3    1.8   39.7
-seg12_m6_c0-2_x0          46.33   38.7  38.7   22.4    617   38.8   7.27  10.56     5.4    1.8   39.0
-seg13_m6_c0-2_x0          45.59   39.5  39.5   21.0    522   34.5   7.45  10.81     5.5    1.8   37.8
-seg14_m0_c0-2_x0          39.51   41.1  41.1   30.5   5848  267.3   7.63  13.98     5.7    1.8   39.2
-seg15_m0_c0-2_x0          39.65   40.6  40.6   30.5   6284  274.5   7.46  14.17     5.5    1.8   39.0
-seg16_m6_c0-2_x0          42.34   42.3  42.3   23.0    576   38.3   8.06  11.46     6.1    1.9   38.9
-seg17_m0_call_x0          53.27   66.0  66.0   53.0    865   16.4  11.89   0.21     7.1    2.5   38.8
-seg18_m0_call_x0          50.48   70.3  70.3   57.1    884   18.1  12.37   0.25     7.5    2.6   39.5
+seg01_m0_call_x0          51.89   78.7   0.0   47.2    101   20.4  15.16   0.23     8.4    2.8   39.7
+seg02_m0_call_x0          48.97   84.3   0.0   50.1     78   20.9  16.13   0.24     9.1    3.0   38.9
+seg03_m6_call_x0          57.02   61.3   0.0   33.3      0    0.0  13.33   0.01     7.7    2.7   37.9
+seg04_m0_call_x0          51.44   88.6   0.0   57.8    960   17.4  14.81   0.28     8.4    2.7   38.7
+seg05_m0_call_x0          51.30   87.2   0.0   56.1    788   16.3  14.95   0.25     8.5    2.7   40.3
+seg06_m6_call_x0          57.97   60.5   0.0   33.1      0    0.0  12.93   0.01     7.6    2.6   39.0
+seg07_m6_call_x1          54.71   62.8   0.0   32.4      0    0.0  14.01   0.01     8.3    2.8   39.8
+seg08_m6_call_x0          57.61   60.3   0.0   33.0      0    0.0  12.99   0.01     7.5    2.6   39.2
+seg09_m6_call_x0          59.01   56.5   0.0   30.4      0    0.0  12.57   0.01     7.2    2.4   39.7
+seg10_m6_call_x1          56.29   59.2   0.0   30.4      0    0.0  13.55   0.01     8.0    2.7   38.8
+seg11_m0_c0-2_x0          41.04   46.7   0.0   29.6   6303  263.7   7.54  13.45     5.5    1.8   39.7
+seg12_m6_c0-2_x0          46.33   39.3   0.0   22.5    617   38.8   7.63  10.56     5.6    1.8   39.0
+seg13_m6_c0-2_x0          45.59   34.3   0.0   21.0    522   34.5   7.81  10.81     5.7    1.8   37.8
+seg14_m0_c0-2_x0          39.51   48.5   0.0   30.5   5848  267.3   8.03  13.98     5.9    1.9   39.2
+seg15_m0_c0-2_x0          39.65   48.5   0.0   30.6   6284  274.5   7.89  14.17     5.8    1.9   39.0
+seg16_m6_c0-2_x0          42.34   40.9   0.0   23.1    576   38.3   8.49  11.46     6.3    2.0   38.9
+seg17_m0_call_x0          53.27   82.6   0.0   53.1    865   16.4  14.58   0.21     8.2    2.5   38.8
+seg18_m0_call_x0          50.48   88.5   0.0   57.1    884   18.1  15.26   0.25     8.8    2.7   39.5
 (ms CPU per frame; p.inv = pool involuntary switches/frame; rqw = run-queue wait ms/frame; t/f = SPU tasks/frame)
+(CPU from schedstat run time: these snapshots split /proc/*/stat on blanks and the thread names have spaces, so utime/stime are unusable; sys shows 0; review R34)
 segment                  aud.b/s aud.nz/s nonfin   clip     rms   peak   0run   ovf/f   blk/f   qwait qw.max  qw16/f
 seg01_m0_call_x0           187.4   120.2      0      0  0.0149  0.512      9   0.000   0.000       0      -  0.0000
 seg02_m0_call_x0           187.4   115.1      0      0  0.0148  0.200      9   0.000   0.000       0      -  0.0000
@@ -43,11 +45,11 @@ seg18_m0_call_x0           187.4   117.8      0      0  0.0114  0.166      8   0
 (audio: port blocks/s consumed and with data, real time = 187.5 per port; ovf/f, blk/f = slot valve and blocking-wait releases per frame; qwait = mean queue wait in us; qw.max = the segment's longest queue wait as a histogram bucket in ms; qw16/f = queue waits >= 16 ms per frame)
 
 cpus 0-2      slots vs pool (exact)       fps            effect   +4.92 (se 0.66, t +7.5), drift -0.70/segment, n=6
-cpus 0-2      slots vs pool (exact)       proc ms/frame  effect   -0.31 (se 0.59, t -0.5), drift +0.66/segment, n=6
+cpus 0-2      slots vs pool (exact)       proc ms/frame  effect   -9.96 (se 2.05, t -4.9), drift +0.64/segment, n=6
 cpus all      slots vs pool (exact)       fps            effect   +6.78 (se 0.80, t +8.5), drift +0.08/segment, n=10
-cpus all      slots vs pool (exact)       proc ms/frame  effect  -15.36 (se 1.60, t -9.6), drift -0.25/segment, n=10
+cpus all      slots vs pool (exact)       proc ms/frame  effect  -25.24 (se 2.29, t -11.0), drift +0.09/segment, n=10
 cpus all      approx vs exact (slots on)  fps            effect   -3.01 (se 0.55, t -5.5), drift +0.30/segment, n=6
-cpus all      approx vs exact (slots on)  proc ms/frame  effect   +1.92 (se 1.33, t +1.4), drift -0.72/segment, n=6
+cpus all      approx vs exact (slots on)  proc ms/frame  effect   +2.80 (se 1.44, t +2.0), drift -0.72/segment, n=6
 
 seg01_m0_call_x0   fps 51.89 audio  15.6 ms/f = 0.81 s/s  nz 120.2/s  6.75 ms/block  next pool thread 0.9
 seg02_m0_call_x0   fps 48.97 audio  16.6 ms/f = 0.81 s/s  nz 115.1/s  7.05 ms/block  next pool thread 0.9
