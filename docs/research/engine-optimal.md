@@ -367,3 +367,39 @@ fps). **[M]** = measured here (on x86, this PC); **[E]** = estimated (reasoning 
 | 12 | Whole-lift -O2/-O3, LTO | <= 5 %, not affordable (RAM) | high | - | rejected |
 | 13 | Native zlib inflate | 0 in battle (loading only) | low | low | [M] no zlib task in the battle log |
 | 14 | A JIT (LLVM, RPCS3-style) | - | very high | - | out of scope for a static recompiler; its techniques are in #1-#3 |
+
+### 10.2 `research/spu-xfloat` on the audio programs, and the slots when core-starved (`ab_sx_1`) [M]
+
+Same method; the variant has both changes, the MultiStream programs (`spu_3cf4c9b0...`, `flashatrac`,
+`mstreami3dl2`) built with `-DSPU_XFLOAT_APPROX_SWITCH`; data: `docs/research/data/ab_sx_1.txt`.
+
+| seg | host CPUs | scheduler | xfloat | fps | process CPU | audio thread | main | main run-queue wait | pool | pool run-queue wait |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 16 vCPU | 6 slots | exact | 59.9 | 52.7 | 11.70 | 10.55 | 0.00 | 19.9 | 0.0 |
+| 2 | 16 vCPU | 6 slots | approx | 60.0 | 46.5 | 5.05 | 10.62 | 0.00 | 19.7 | 0.0 |
+| 3 | 16 vCPU | 6 slots | approx | 60.0 | 47.4 | ~5.1 | 10.63 | 0.00 | 20.7 | 0.0 |
+| 4 | 16 vCPU | 6 slots | exact | 60.0 | 54.6 | ~11.8 | 10.85 | 0.00 | 20.3 | 0.0 |
+| 5 | **2 vCPU** (0,2) | pool | exact | **45.4** | 42.3 | 10.14 | 7.26 | **9.01** | 14.7 | 215.6 |
+| 6 | 2 vCPU | 6 slots | exact | **47.3** | 40.9 | 10.94 | 7.00 | 9.69 | 10.9 | 48.8 |
+| 7 | 2 vCPU | 6 slots | exact | **47.1** | 40.6 | 11.0 | 6.87 | 9.66 | 11.9 | 51.6 |
+| 8 | 2 vCPU | pool | exact | **46.7** | 40.8 | 10.3 | 6.98 | 8.67 | 14.2 | 215.7 |
+| 9 | 2 vCPU | 6 slots | approx | **50.4** | 36.3 | 5.71 | 7.37 | 7.37 | 12.1 | 49.4 |
+| 10 | 2 vCPU | 6 slots | exact | **49.3** | 39.2 | 10.59 | 6.69 | 9.25 | 10.6 | 47.2 |
+
+- **Approximate floats on the audio programs: the MultiStream thread -55 % (11.7-11.8 → 5.05-5.1 ms/frame),
+  process -12 % (53.7 → 47.0, ABBA medians), nothing else changes** (main, pool, tasks/frame). So that
+  thread does real DSP work, mostly the exact float emulation; it is not polling (it sleeps ~2-4 times a
+  frame in every arm). On x86 the exact path is the SSE4.1 one; on arm64 the NEON exact helpers are
+  45-86 instructions per op (§4) against ~6 for the approximate ones, so a similar or larger cut is
+  expected on the X6 [E]. Audio correctness was not checked by ear (no audio device on the headless
+  build); RPCS3 ships the same trade as its default.
+- **When core-starved (2 vCPUs) fps finally depends on the scheduler: pool 45.4/46.7, slots 47.3/47.1
+  (ABBA: +1.2 fps, +2.6 %).** The game drifts upward over the run (segment 10, slots, is 49.3), which
+  the ABBA order cancels if linear; the effect is small but consistent. Approximate audio floats add
+  ~+1.1 fps in the one starved pair (9 vs 10, +2.1 %, not repeated).
+- **The main thread waits 7-10 ms per frame in the run queue when starved** (it runs only 7 ms/frame):
+  at 47 fps (21.3 ms frame) almost half of the main thread's non-blocked time is waiting for a core
+  behind the audio thread, the pool and nativeFiber. This is the X6 situation (no idle core) and points
+  at placement/priority for the main thread (§10.3).
+- The main thread also burns less CPU per frame when starved (7.0 vs 10.6 ms): ~3.5 ms of its 16-vCPU
+  CPU is spinning/polling that only happens when a core is free.
