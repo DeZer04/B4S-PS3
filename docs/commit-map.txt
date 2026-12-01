@@ -1,0 +1,156 @@
+# Commit hashes before and after the publication rewrite (keys zeroed; identities, trailers, host and
+# user names and the phone serial normalised). Hashes quoted in docs/ on other branches and in older
+# commits are the old ones. Commits marked 'pruned' became empty in the rewrite (their change is in
+# every commit now).
+# old      new      subject (oldest first)
+f145a72b 53a44101 Start B4S-PS3: ignore rules for game-derived and bulky material
+bb8bacd6 209aa947 Squashed 'engine/' content from commit e85647a
+934b30f3 bcae45bd engine: import sp00nznet/ps3recomp e85647a (MIT) as a squashed subtree
+9a2f4c2a 5d98cf7b engine: Android arm64 build support
+3556b827 e869b2be engine: HLE fixes for Sengoku Basara 4 Sumeragi
+0e8eefdc e90be0ee engine: GCM/RSX fixes and the FIFO ordering test
+475731d8 99e8d15f engine: SPURS job chains, task pool and SPU fast paths
+78a3e9a7 1a34f214 engine: PPU event-flag wake, native memmove, VMX
+d798d8ea c1739c86 port: the BLJM61248 project (from recomp/port)
+4b394467 c5712919 tools: lifters, lift patchers, run/profile and host scripts
+80440251 b5002b28 android-app: the PS3-base APK shell (agent APK3, in progress)
+487ef2e6 56aacaac README, import manifest, null SDL2 and the earlier PS3 research
+00b9cd80 6c079e06 research: engine-optimal.md section 1, where the time goes
+d9069821 c91cc9b9 review round 1: answers; X6 fps 13.9/14.9 (not 16.2/16.9); local A/B tools
+b7966524 aa250471 README: document the upstream NPDRM keys as an exception (review R7)
+6bd57910 76b551ba review: close R7 (user kept upstream keys)
+d20a0b06 a87c6ef6 tools/research: in-run A/B driver; report fixes
+67f7e3d4 64a87b41 research: local baseline (pool: 890 involuntary switches/frame), section 2 lifted code quality
+253e2fe8 b1028af2 research: section 6, how RPCS3/ARMSX3 and XenonRecomp handle these costs (facts)
+127a4e29 f58731f2 tools/research: eng_variant.sh can rebuild lifted SPU TUs (EXTRA_TUS, EXTRA_DEFS)
+c52c963d 29c93e5e tools/research: eng_abrun.sh segments can also switch the SPU xfloat mode
+96394d17 11189fe8 review R11: atomics answer; tools: launcher copy, report table, slot grouping
+c6367197 ca784553 tools/research: eng_variant.sh skips header dependents that are not in the build
+82edb9ac d8357e03 research: section 10.1, SPU slots A/B: -21 % process CPU with idle cores, no change when core-starved
+718028c2 b8a187e6 research: section 3, compile strategy
+8a9c8304 7704e266 research: sections 4 (SPU side) and 5 (threading)
+76957250 6a93aecd research: measured instruction counts of the exact SPU float helpers
+5dcf6afb 4b8acfea research: section 12, queued <build-host> and X6 measurements
+144bf693 a0463f20 research: section 4, state what the battle task log does and does not show about inflate
+0dad64ec a1adade4 tools/research: eng_abrun.sh PERF_SEG samples one segment with perf
+46a6c2b9 2e6ad70c research: per-thread code split; the busy runtime thread is the RSX FIFO walker
+291538c6 0c67cb5d research: the RSX thread's vp_run is upload decoding, not an artifact (correction)
+7060c425 30b7e17b README: list the research branches
+dc7e8f44 3cde62d9 research: section 9, ranked candidate table
+ecc3f4bf d62fbb20 research: slot scheduler counters (no task blocked, 4 overflows) and the A/B summary data
+76efe6be c2c4ff14 tools/research: eng_abrun.sh can pin the main PPU thread apart (MAIN/OTHER cpu sets)
+55a156c4 fd69ce40 research: section 10.2, approximate audio floats -55 % on the audio thread; slots +2.6 % fps when core-starved
+ab8ff7fb e1692beb research: section 10.3, a dedicated core for the main thread costs 28 % fps when cores are scarce
+b3e9f03e ac3c59fe tools/research: <build-host> workspace, anchor-based apply scripts, host parameters
+c17605ad 1f9c8ba4 research: section 11, X6 projection and go/no-go
+0f76b9b0 b762fc15 research: section 11, corrected projection arithmetic
+cc468ee4 67fb346f research: summary at the top; sections in reading order
+dac10942 8be6ea9d review: R4/R5 updates (local ABBA results, projection vs the gate arithmetic)
+89c976ee 6d20c61a research: section 12, the queued locked <build-host> run and how to fetch it
+86e1ef48 a7d59cf4 review: round 2 items R12-R19 (REVIEW's text, answers follow)
+9fe2ced1 8c591d6f tools/research: slots v2 and xfloat v2 blocks for the apply scripts
+835678ac c5d195dc tools/research: per-segment audio, slot-scheduler and shadow-xfloat invariants; segments start at B+60
+b2d6f989 42292068 tools: x6_abrun.sh / x6_abreport.py (the X6 in-run A/B, not run); fast cpusnap (review R19)
+42dcd101 f17f2904 research: section 10 scope and labels per review R12/R13/R17 (pre-merge, small effects unproven, valve 4 and 27)
+c8b84777 4a363bd8 research: section 10.4, slots v2 / hardened xfloat / audio invariants: no starved fps effect, audio drops blocks when starved
+55ec2195 7d37a994 research: 10.4 median fix
+e1df6637 af807584 research: section 11 redone (audio is real time; honest bands; R16 decision rule) and the summary
+3aebc990 6428ffea research: sections 9 and 12 after round 2 (slots X6 effect unknown, audio DSP up, x6_abrun.sh)
+634a2fa3 86e552dc review round 2: answers to R12-R19; research 10.5 shadow-mode numerics
+7786f66c 5fefcad6 research: 10.6 the locked <build-host> run (slots +8 % fps CPU-bound, t 5.2); bands with the audio range
+9d448772 4db828da tools/research: eng_report.py prints shadow counters only for shadow builds
+a410dd1d a4e8be0c README: research branches after review round 2
+fcead7c7 0f0bd789 review: round 3 items R20-R25 (REVIEW's text, answers follow)
+dd4f3a59 ea789e7b tools/research: xfloat shadow counts signed-zero and opposite-sign mismatches apart and records the sites of extended-range results (review R22)
+4e83fb00 d80b9219 tools/research: slot header block with the queue-wait histogram
+27d35e4a 928251d1 tools: GCM_PARK_GRACE_MS=5000 everywhere, TERM/KILL instead of INT, flock -o, invalid segments, time-term fits (R21, lock hazard)
+0a50dec2 dd1dd7be tools: x6_abrun.sh / x6_abreport.py phone-ready per review R24 (1-8); dry-run test
+bfb65304 57bb63e4 tools/research: <build-host> X6 build (ccache-compatible with the MERGE layout) and arm64 unit tests under qemu
+dbf7246d 7ae0c64c research: R20 wording (main-bound, -9 % on main) and R25 bands (hardened audio, main ceiling): ~12-35 / ~8-27
+850f4020 979e9ca0 tools/research: rn_x6_smoke.sh, the merged-tree x86 smoke A/B with the 2-thread rerun
+7d45a215 2cf98a4a tools: segment max queue wait (top histogram bucket) and waits >= 16 ms per frame in both reports (R22)
+138c3ab5 ee08f8de tools: x6_abreport audio invariant (>= 98 % of 187.5 averaged, longest empty run) and a guarded slots parse (R23)
+8ad63720 66e44e16 docs/research: shadow v2 sites and signed-zero counts (R22), the 2-thread stall explained (R21), audio threshold 98 % (R23)
+1f2cf8b6 2b7941fa tools: x6_abrun.sh checks one slot worker's Cpus_allowed_list as well (R24.3)
+079888c9 563abadb docs/review: ENGINE answers to R20, R22, R23, R24, R25 (round 3); R21 follows with the 2-thread rerun
+ba0913a6 699c1c27 docs/research: §12 rewritten as the ready X6 session (binary md5, push, A/B segments, decision runs)
+7578023d 99451c9f README: list research/thread-names and research/x6-build; point to the X6 session plan
+afb66990 6d38348a docs/review: ENGINE answer to R21 and the readiness-list status (smoke + 2-thread rerun queued on <build-host>)
+c5fb94dc 32a63d8b engine: the Vulkan RSX backend on Android (agent APK3)
+6c33c00c 43121b3e engine: cellPad lays a host's on-screen pad over port 0
+4a530bde 59983e24 third_party: libadrenotools (BSD-2-Clause, Billy Laws) for the Android app
+6ed5722c 550f2abd port: PORT_ANDROID_APP builds the Android app's libmain.so
+c12f0728 f28c2744 android-app: 0.1.1 (versionCode 2), --no-streaming install, build and status notes
+1068d23e 3ad0113c README: the Android RSX status, third_party/libadrenotools, apk3 imported
+d771e9a9 9b80515d tools: R27-R29 (round 4): safety aborts and thermal log in x6_abrun, CHG handling and clock covariate in the report, nm check + manifest + provenance diff in rn_x6_build.sh, debug scripts find the game by command line
+e183d356 2a22a563 docs/research: §10.7 (arm64 tests, the merged-tree smoke x6smoke), §12 rebuilt around x6_abhost.sh (R26, R28, R30); tools/x6_abhost.sh; the run summaries in docs/research/data are now tracked
+f4e34f29 a7a12a11 docs/review: REVIEW round 4 (R26-R30) with ENGINE's answers; smoke verdict and readiness table
+22d4efd1 059c9f36 tools: phone-state gate (R31), slot-worker re-pin and stray check (R32), audio ms per block (R33), stat parsing after the last ')' (R34)
+90f6bcea 034e052f docs/research: smoke CPU corrected from schedstat (R34), the audio branch of the decision rule (R33), §12 phone rules with the state gate (R31), slot re-pin (R32), N from the confined block and 2.7-3.3 h (R35); the queued exact-audio control rn_eng_ctl.sh
+5c04de59 e4b9a2ca docs/review: REVIEW round 5 (R31-R35) with ENGINE's answers and the readiness table
+01a8c29b b6192ace WIP engine: R36/R37 phone-gate hardening (not reviewed), R33 exact-audio control
+d6b219b0 4093e502 engine: PS3 keys from an untracked local file (engine/keys), none in the tree
+130dad7d 95ea459b LICENSE: MIT for our own code; README says what it covers
+31862e09 aee7ec24 HANDOVER.md: the PS3 base frozen and handed over; README status; merge A/B fits
+aa9b9e44 7a352222 docs: HANDOVER wording after review; kgsl.h licence line; R7 publication note
+64d751a2 4b01a738 third_party/ffmpeg: a minimal LGPL FFmpeg 9.1 for the movies (build script, licence, note)
+4e449dc1 f4d0ce9f WIP movies: FFmpeg PAMF demux in cellDmux, cellAdec ATRAC3plus, APK wiring
+d81b0b87 37c8f7ff engine: PS3 keys from an untracked local file (engine/keys), none in the tree
+5ad88a93 3d640deb LICENSE: MIT for our own code; README says what it covers
+0f7baf77 b232c30e docs: kgsl.h licence line in README; review R7 publication note
+ae7523a2 77f138b6 research/x6-build: merged tree + slots v2 + xfloat v2 + audio-stats + thread names
+e2140eda ee742675 Merge main (tools) into research/x6-build
+5753108a c5609064 research/x6-build: slots test from research/spu-slots
+86e16a8d 8900875c research/x6-build: per-TU xfloat define after the SPU property block (from research/spu-xfloat 25c5a9c)
+1b5c4f6d 91ef7442 Merge main (tools, docs) into research/x6-build
+4ddb82fd b7f999ee research/x6-build: PORT_SPU_XFLOAT_EXPECT (from research/spu-xfloat ebe7995, review R27)
+8621adf5 04c0d04d Merge research/x6-build into android/x6-app
+82bfb13b 9f08a213 engine: Vulkan swapchain not remade on VK_SUBOPTIMAL_KHR alone; reasons logged
+dd654c9a dcc527b7 engine: cellAudio logs its SDL device and device underruns; a 10 s audio summary
+dc7827dd 5fc3bdbc android-app: 0.1.2 on the X6 test tree: SPU slots, approximate audio floats, audio stats
+bbc04e7d 32c3f5ff engine: PS3 keys from an untracked local file (engine/keys), none in the tree
+1c180aea 285c457e LICENSE: MIT for our own code; README says what it covers
+cf937a68 67e40a42 docs: kgsl.h licence line in README; review R7 publication note
+53e91c3c 78ce9b28 engine: PS3 keys from an untracked local file (engine/keys), none in the tree
+018e4433 e41a1353 LICENSE: MIT for our own code; README says what it covers
+95cecee5 927ad5ae docs: kgsl.h licence line in README; review R7 publication note
+308b4f5e 43690360 research/audio-stats: per-second PCM statistics of the game's audio (review R14, R18)
+3d4d0fca f3b9f199 engine: PS3 keys from an untracked local file (engine/keys), none in the tree
+dd534273 5ea047a3 LICENSE: MIT for our own code; README says what it covers
+600f2d34 bfdad442 docs: kgsl.h licence line in README; review R7 publication note
+ce891362 12d7d850 research/spu-slots: bounded SPU task scheduler (N run slots, like N SPUs)
+3e0a020e c7ae45b2 research/spu-slots: runtime switch (PS3RECOMP_SPU_TASK_SLOTS_CTL) and in-run A/B driver
+0cfab2eb 2b934d37 Merge main into research/spu-slots (tools, docs)
+5dcd07c9 dfc2ca8c research/spu-slots v2: review R13 (valve, monitor, CTL thread, monotonic waits, tests)
+e343ea8b d3fe140a research/spu-slots: queue-wait histogram in the counters (review R22)
+d790c015 5e9ceca8 research/spu-slots: test latency bound loose enough for qemu-user (the overflow == 0 check is the real one)
+17cd581e 98f0d6d9 engine: PS3 keys from an untracked local file (engine/keys), none in the tree
+c72a1e2e 8536e81a LICENSE: MIT for our own code; README says what it covers
+a5fded77 2e0d7759 docs: kgsl.h licence line in README; review R7 publication note
+a1243f26 8fd6c8b7 research/spu-xfloat: runtime-switchable approximate SPU floats (per-TU opt-in)
+e1885f4b d6ecaeaf research/spu-xfloat: fix a broken string literal
+1b20c5a4 02f32422 Merge main into research/spu-xfloat
+28001030 db669aeb research/spu-xfloat v2: NaN/Inf-free approximate mode and a shadow mode (review R14)
+430e6144 e5849d48 Merge main into research/spu-xfloat
+57bb2854 10ed8c2e research/spu-xfloat: shadow counts +0/-0 and opposite-sign apart, records sites; port option (R22)
+25c5a9cb 9910250b research/spu-xfloat: per-TU xfloat define after the SPU property block, fail the configure if it is lost
+ebe79959 ace6e904 research/spu-xfloat: PORT_SPU_XFLOAT_EXPECT, the exact number of SPU sources the xfloat regex must match (R27)
+2eef9795 75a5327a engine: PS3 keys from an untracked local file (engine/keys), none in the tree
+f062bdb3 0b0c1077 LICENSE: MIT for our own code; README says what it covers
+56a200c6 a8895598 docs: kgsl.h licence line in README; review R7 publication note
+78fa8375 2d84d045 research/thread-names: name host threads on Linux/Android (review R2, R24.7)
+389aab09 d5d2df10 engine: PS3 keys from an untracked local file (engine/keys), none in the tree
+8137bd14 186baf25 LICENSE: MIT for our own code; README says what it covers
+28b33659 963507d8 docs: kgsl.h licence line in README; review R7 publication note
+86a1160c 9a5930e9 engine: PS3 keys from an untracked local file (engine/keys), none in the tree
+3658a933 1732a834 LICENSE: MIT for our own code; README says what it covers
+ed96a1a3 d99b0896 docs: kgsl.h licence line in README; review R7 publication note
+1a355d3b pruned
+4a860bbc pruned
+53952d1f pruned
+6dbe8abc pruned
+8b6b0583 pruned
+956cd5b5 pruned
+b42ca5ec pruned
+bde3f9b8 pruned
+d17ed82a pruned

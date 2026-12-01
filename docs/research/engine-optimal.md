@@ -588,7 +588,7 @@ static bionic, `-mcpu=cortex-a78`, plus a glibc aarch64 cross build of the slots
 **The smoke.** `<build-host>`, `flock -x -o`, `GCM_PARK_GRACE_MS=5000`, one boot, 18 segments of 25 s
 (`tools/research/rn_x6_smoke.sh`). Data: `docs/research/data/x6smoke.txt`.
 - Binary: the x86 build (md5 `9853c327…`) of the same reconstructed tree and configure (`XFTUS`, exactly 3
-  switched TUs) as the phone binary. That tree equals `research/x6-build` `4ddb82f` (`engine/`, `port/`) except
+  switched TUs) as the phone binary. That tree equals `research/x6-build` `b7f999e` (`engine/`, `port/`) except
   for line endings (the old tree's checkout has CRLF in 1,149 files) and a `tools/__pycache__`; `diff -r
   --strip-trailing-cr` is otherwise empty (REVIEW R27).
 - Scene: the route on `<build-host>`'s save reached **st016** (patch + DLC), not st021. 16 threads, and cpus 0,2 for the
@@ -759,10 +759,10 @@ Done on `<build-host>`:
 - the arm64 unit tests under qemu-aarch64;
 - the merged-tree x86 smoke `x6smoke` with the 2-thread rerun (§10.7). It ran on 2026-12-01, 11:11-11:28.
 - The provenance diff (REVIEW R27). The reconstructed `~/ag/engx6/ps3recomp` and `port/` equal
-  `research/x6-build` `4ddb82f` (`engine/`, `port/`) under `diff -r --strip-trailing-cr`, except for
+  `research/x6-build` `b7f999e` (`engine/`, `port/`) under `diff -r --strip-trailing-cr`, except for
   `ps3recomp/tools/__pycache__`. 1,149 files differ only in CRLF line endings: the old tree's checkout.
 - Input tars (sha256):
-  - `eng_x6src.tar` (git archive of `4ddb82f`): `849c9ffc…bd65f2`;
+  - `eng_x6src.tar` (git archive of `b7f999e`): `849c9ffc…bd65f2`;
   - `eng_oldps3recomp.tar`: `3230b0f6…165134`;
   - `eng_x6build.tar`: `e16d2de8…c7a70f`.
 
@@ -784,13 +784,13 @@ What remains is the X6 session.
 **Binary.** `F:\basara_work\eng_x6\MyGameRecomp.x6.stripped`, md5 `c18ce96d51f15be271aa9b97d0ccb5bc`, 364 MB.
 Not in the repo: it is derived from the game.
 - Source: built on `<build-host>` in `~/ag/engx6` with `tools/research/rn_x6_build.sh`, from the tree above.
-  Reconfiguring with `4ddb82f`'s `port/` (`PORT_SPU_XFLOAT_EXPECT=3`) and rebuilding gave the same md5.
+  Reconfiguring with `b7f999e`'s `port/` (`PORT_SPU_XFLOAT_EXPECT=3`) and rebuilding gave the same md5.
 - Toolchain: NDK r28c, `-O1 -g0`, `-mcpu=cortex-a78`, android-30.
 - Engine: the merged tree plus slots v2, xfloat v2, audio-stats and thread names.
 - `MyGameRecomp.x6.manifest.txt` (next to the binary) holds the configure's three `xfloat` lines and the
   `llvm-nm` check. All three switched objects (MultiStream, flashATRAC, I3DL2) reference
   `g_spu_xfloat_approx`; a control object does not.
-- The first build (md5 `f0aadfd1…`) lost the define (`25c5a9c`) and never left `<build-host>`.
+- The first build (md5 `f0aadfd1…`) lost the define (`9910250`) and never left `<build-host>`.
 - Also in `F:\basara_work\eng_x6`: the static arm64 unit tests `t_slots` (md5 `939de6b5…`) and `t_xf`
   (`684c1ef6…`).
 

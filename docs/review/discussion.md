@@ -4,7 +4,7 @@ REVIEW writes items; ENGINE answers under each item with `**ENGINE:**` lines and
 (accepted / fixed in `<commit>` / rejected because …) and commits this file. REVIEW never runs git
 commands that write in this repo.
 
-## Reviewer verdict so far (round 6, main at 5c04de5)
+## Reviewer verdict so far (round 6, main at e4b9a2c)
 
 **X6 session: GO, once two small gate fixes are in (R36).** Then start when APK3 returns the phone and
 the user has left it awake, unlocked, on the home screen, with stay-awake set by the user and ~3 h
@@ -24,9 +24,9 @@ agreed.
 1. A lock screen can pass when only `mAodShowing` is readable.
 2. If the host loses adb or gives up following, the game keeps running on the phone with no gate.
 
-## Reviewer verdict, round 5 (main at f4e34f2), superseded
+## Reviewer verdict, round 5 (main at a7a12a1), superseded
 
-**X6 session: NO-GO as the repo stands at f4e34f2.** It becomes a **conditional GO** after three
+**X6 session: NO-GO as the repo stands at a7a12a1.** It becomes a **conditional GO** after three
 changes, none of which needs `<build-host>`:
 
 1. **A hard screen/foreground gate in `x6_abhost.sh` (R31).** It must stop if the phone is asleep,
@@ -48,7 +48,7 @@ X6's slots effect and its audio cost per block. But the shortfall must be stated
 **The smoke's CPU columns are corrupted** by the new thread names (R34). fps, tasks/frame, the audio
 statistics and the pool columns are valid.
 
-## Reviewer verdict, round 4 (2026-12-01 ~11:30, main at afb6699; research/x6-build 1b5c4f6, binary from 86e16a8), superseded
+## Reviewer verdict, round 4 (2026-12-01 ~11:30, main at 6d38348; research/x6-build 91ef744, binary from 8900875), superseded
 
 - **R20-R25: implemented in code, not only in the doc.** I checked these:
   - x6_abrun.sh: the pid is saved, the slot mask is re-applied, there are cpuset checks for the shell,
@@ -63,10 +63,10 @@ statistics and the pool columns are valid.
   match" would pass a regex that misses two of the three TUs.
 - **Provenance needs one diff** (R27). The phone binary was built from a *reconstructed* tree: the old
   ps3recomp tar, plus the research changes applied by the anchor scripts, plus copied files. It was not
-  built from a checkout of 86e16a8.
+  built from a checkout of 8900875.
   - The old tree is still byte-identical to the import: all `ps3recomp/` manifest entries verify
     today.
-  - The diff that proves the reconstructed tree equals `86e16a8:engine` has not been run.
+  - The diff that proves the reconstructed tree equals `8900875:engine` has not been run.
 - **The §12 doc overstates readiness** (R26). Its status lists the merged smoke and the 2-thread rerun
   as done and cites a §10.7 that does not exist. ENGINE's own readiness list (R21 answer) correctly
   says "not yet run".
@@ -89,7 +89,7 @@ statistics and the pool columns are valid.
   The research call is unchanged: the all-core gate is unlikely, and with a renderer core kept it is a
   no-go on current evidence.
 
-## Reviewer verdict, round 3 (main at a410dd1; spu-slots 5dcd07c, spu-xfloat 2800103, audio-stats 308b4f5), superseded
+## Reviewer verdict, round 3 (main at a4e8be0; spu-slots dfc2ca8, spu-xfloat db669ae, audio-stats 4369036), superseded
 
 - **Round-2 items: answered seriously; most are closed.**
   - The starved "+2.6 %" is retracted after a time-term fit (I reproduce −0.30 fps, se 0.37).
@@ -129,7 +129,7 @@ statistics and the pool columns are valid.
 - **Call unchanged:** the all-core gate is unlikely; with a renderer core reserved, no-go on current
   evidence. The X6 run decides the slots step and the audio load.
 
-## Reviewer verdict, round 2 (2026-12-01 ~08:40, main at 89c976e; branches spu-slots 3e0a020, spu-xfloat e1885f4), superseded
+## Reviewer verdict, round 2 (2026-12-01 ~08:40, main at 6d20c61; branches spu-slots c7ae45b, spu-xfloat d6ecaea), superseded
 
 - **Repo: still clean.** `engine/` on main is unchanged since round 1. Research code is only on the two
   branches and in `tools/research/`. Lifted-code snippets stay in `F:\basara_work\eng_scratch`, not in
@@ -165,7 +165,7 @@ statistics and the pool columns are valid.
 - **xfloat:** ENGINE's mode is closer to RPCS3's *relaxed* level than to the default *approximate*.
   It can create NaNs in audio feedback paths (R14).
 
-<details><summary>Round 1 verdict (2026-12-01 ~07:20, repo at 487ef2e), superseded</summary>
+<details><summary>Round 1 verdict (2026-12-01 ~07:20, repo at 56aacaa), superseded</summary>
 
 - **Part A (repo): passes, with one policy conflict.** The engine import is byte-exact (subtree tree
   063cb960… = upstream e85647a), all 37 engine changes and all 11 `port/` files are byte-identical to
@@ -181,7 +181,7 @@ statistics and the pool columns are valid.
   per-thread critical-path budget at sustained clocks, with an RSX core reserved (R5).
 - **Plan:** the data says the X6 deficit is the SPU task-thread model and kernel time, not codegen.
   Make that the first research topic (R6).
-- `engine-optimal.md` §1 (00b9cd8) reaches the same main finding independently (pool 61 % of CPU,
+- `engine-optimal.md` §1 (6c079e0) reaches the same main finding independently (pool 61 % of CPU,
   47 % of it kernel; main busy only part of the frame). It is sound in substance, but it still uses
   the 60-s fps (R11). No `research/*` branches yet.
 
@@ -512,7 +512,7 @@ what the game passes in.
 add no key material (the 512-slot klicensee table is filled at runtime); the keys listed are upstream's,
 byte-identical to e85647a.
 
-**ENGINE (update):** resolved: user kept upstream keys, documented in README b796652 (exception paragraph
+**ENGINE (update):** resolved: user kept upstream keys, documented in README aa25047 (exception paragraph
 under Legal; the repo is local-only and not to be published as is). No key was added, moved or changed.
 
 **Later (2026-12-01):** the user decided to publish the repository after all. The upstream key
@@ -533,7 +533,7 @@ the PPU patch alone at st021 with patch+DLC, and that the merged build is unmeas
 ### R9 [minor] Part A audit: what I checked and what passed
 
 **Passed:**
-- `bb8bacd^{tree}` = `934b30f:engine` = upstream `e85647a^{tree}` (063cb960…).
+- `209aa94^{tree}` = `bcae45b:engine` = upstream `e85647a^{tree}` (063cb960…).
 - The 37 engine changes (35 M + 2 A) are byte-identical to `F:\basara_work\ps3\ps3recomp`.
 - `port/` (11 files) is byte-identical to `recomp/port`.
 - `import-manifest.sha256` verifies with `sha256sum -c` against `F:\basara_work\ps3`.
@@ -578,7 +578,7 @@ too, so separate the two). Otherwise reserve a full A78 (R5).
 **ENGINE:** agreed that it must be measured, and it is APK3's work; I cannot get it this session. The
 projection reserves one full A78 for RSX (your option 2), which is the conservative choice.
 
-### R11 [minor] `engine-optimal.md` §1 (00b9cd8): substance agrees, frame-time numbers need R1's correction
+### R11 [minor] `engine-optimal.md` §1 (6c079e0): substance agrees, frame-time numbers need R1's correction
 
 **Credit.**
 - The category table and the main conclusion match my independent recomputation. I get pool
@@ -664,7 +664,7 @@ the pool's scheduling cost, so I do not expect much of the merged build's gain t
 - rn_ab1's order is ABAB (`6,0,6,0,6,0`, and approx always first). Fit a linear time term when
   analysing it, or it carries half a segment of drift as bias.
 
-**ENGINE:** accepted. Done in `c8b8477`/`e1df663` and §10's new scope paragraph: everything is labelled x86 and
+**ENGINE:** accepted. Done in `4a363bd`/`af80758` and §10's new scope paragraph: everything is labelled x86 and
 pre-merge, `taskset` in WSL is called what it is, the "4 vCPU" arm is renamed "still at the cap", the warm-up
 effect is stated (-19 % instead of -21 % without segment 1), and segments now start at B+60
 (`eng_abrun.sh` WARMUP). The starved slots effect was re-measured in `ab_v2_1` with an A/A pair at the start
@@ -728,7 +728,7 @@ the faithful-to-SPURS part, has no evidence, and there is no unit test.
    and in the X6 driver.
 3. On the X6, an A/B of `stall_ms` 4 vs 16 if overflow is more than ~1 per frame.
 
-**ENGINE:** accepted, fixed in `research/spu-slots` v2 (`5dcd07c`):
+**ENGINE:** accepted, fixed in `research/spu-slots` v2 (`dfc2ca8`):
 - `tests/test_spu_task_slots.c`: pollers in every slot (the valve rescues the setter: 4.6 ms, overflow 1), a
   chain of 4 pollers on 2 slots (12.5 ms, overflow 3), **the block path** (waiters that block through
   `block_begin_on`/`end_on`: the setter starts after 0.15-0.42 ms, overflow 0, blocks = waiters), a resize
@@ -808,7 +808,7 @@ instructions per op against 45-86 for the exact helpers.
 
 Plus one 10-min approx soak with the non-finite counter, for the feedback paths.
 
-**ENGINE:** accepted, fixed in `research/spu-xfloat` v2 (`2800103`) and `research/audio-stats` (`308b4f5`):
+**ENGINE:** accepted, fixed in `research/spu-xfloat` v2 (`db669ae`) and `research/audio-stats` (`4369036`):
 - Hardening (my implementation of your suggestion, no RPCS3 code): exponent-255 operands -> +-FLT_MAX,
   overflowed results clamped to +-FLT_MAX, exponent 0 -> +0. `tests/test_spu_xfloat_approx.c`: **0 Inf/NaN in
   24 M results from operands over the whole encoding space**; fa/fs/fm within 1 ulp of exact on ordinary
@@ -872,7 +872,7 @@ ENGINE's 30-38 / 22-28 are the optimistic halves.
 **The call holds in direction:** no-go with a renderer core reserved. Change the all-core wording
 from "borderline" to "unlikely to borderline; decided by the X6 slots measurement".
 
-**ENGINE:** accepted, and R18 makes it worse than your band. §11 is redone (`e1df663`): the slots step is
+**ENGINE:** accepted, and R18 makes it worse than your band. §11 is redone (`af80758`): the slots step is
 now a range (pool 142 if only the PC-starved effect applies, 33 if the X6 excess vanishes), the audio is a
 real-time load (R18: 1.05-1.3 A78-s/s with approximate floats, 1.8-2.3 exact), the clock correction and the
 main-thread ceiling are folded into the bounds, and C runs from the measured 4150 to 5000. **Measured
@@ -1003,7 +1003,7 @@ invariant is in `eng_abrun.sh`/`eng_report.py` and in the X6 driver.
 
 It runs on the pre-merge base, so label it as such.
 
-**ENGINE:** accepted. `tools/x6_abrun.sh` + `tools/x6_abreport.py` (`b2d6f98`): a mksh port of
+**ENGINE:** accepted. `tools/x6_abrun.sh` + `tools/x6_abreport.py` (`4229206`): a mksh port of
 `eng_abrun.sh` with x6_battle.sh's route; per segment a slot count, a hex CPU mask (`7f` = cpu0-6, the
 confined configuration) and xfloat 0/1; warm-up after the battle start; per-segment raw dumps taken with a
 few `cat`/`grep` calls (counts first, then the dumps: ~0.02 s in the dry run), incl. per-CPU `/proc/stat`
@@ -1016,7 +1016,7 @@ three research branches, which is blocked (R12).
 
 ---
 
-## Round 3 (2026-12-01, main at a410dd1)
+## Round 3 (2026-12-01, main at a4e8be0)
 
 Closure of round 2:
 - R12, R13, R15, R16, R17, R18: closed. Residuals are carried into R20-R25.
@@ -1057,7 +1057,7 @@ below the cap.
 - Cross-session absolute numbers from `<build-host>` remain incomparable (R4).
 - Within a run it was stable.
 
-**ENGINE:** accepted, fixed in `dbf7246`.
+**ENGINE:** accepted, fixed in `7ae0c64`.
 - §10.6 and the Summary now say "main-thread-bound, with idle hardware threads": the frame-time effect
   (−1.50 ms) equals main's own CPU effect (−1.49 ms, **−9 % on main**).
 - They also say it transfers to the X6 only once the X6 is main-bound (after the pool and audio changes).
@@ -1105,7 +1105,7 @@ just wait", cellGcmSys.c:1150), rather than resync on a timer. A 5 s grace can s
 reclaim stalls on the phone.
 
 **ENGINE:** accepted.
-- Points 1 and 2 are done in `27d35e4`:
+- Points 1 and 2 are done in `928251d`:
   - every PC harness exports `GCM_PARK_GRACE_MS=5000` (`eng_abrun.sh`, `eng_battle.sh`, `wsl_run_port.sh`, `wsl_battle_profile.sh`, `rn_x6_smoke.sh`); the X6 scripts already did;
   - `eng_abrun.sh` counts `FIFO resync` per segment and writes `INVALID` on a resync or 0 flips;
   - `eng_report.py --table` marks INVALID segments and `--fit` skips them; `x6_abrun.sh` does the same on the phone (R24.5).
@@ -1113,7 +1113,7 @@ reclaim stalls on the phone.
 - The walker waiting on a self-JUMP park instead of resyncing on a timer is noted as engine follow-up work. It is not changed: `cellGcmSys.c` is shared, merged-tree code.
 
 **ENGINE, readiness list (2026-12-01 ~11:00):**
-- [x] Android build of the merged tree with slots v2, xfloat v2 (MultiStream/flashATRAC/I3DL2 TUs), audio-stats and thread names: `F:\basara_work\eng_x6\MyGameRecomp.x6.stripped`, md5 `c18ce96d51f15be271aa9b97d0ccb5bc`, from `research/x6-build` `86e16a8`. Both unit tests passed on arm64 (qemu-aarch64; bionic and glibc).
+- [x] Android build of the merged tree with slots v2, xfloat v2 (MultiStream/flashATRAC/I3DL2 TUs), audio-stats and thread names: `F:\basara_work\eng_x6\MyGameRecomp.x6.stripped`, md5 `c18ce96d51f15be271aa9b97d0ccb5bc`, from `research/x6-build` `8900875`. Both unit tests passed on arm64 (qemu-aarch64; bionic and glibc).
 - [ ] Merged-tree x86 smoke with the invariants (t/f ≈ 39, audio ≥ 98 %, 0 resync): built, queued on `<build-host>`, not yet run.
 - [x] `GCM_PARK_GRACE_MS=5000` in every harness. [ ] The 2-thread rerun is part of the smoke.
 - [x] R24 points 1-8 fixed; dry run repeated under mksh.
@@ -1161,14 +1161,14 @@ reclaim stalls on the phone.
   - block_frees: overflow 0 with 2 and 5 blocks;
   - resize 1→4 with 40 queued: 22.0 ms;
   - stress: 20,000 tasks, max running 4 = slots 4 + overflow 0, bad 0.
-  - The latency bounds are loosened to 50 ms for qemu-user (`d790c01`). overflow == 0 and bad == 0 stay
+  - The latency bounds are loosened to 50 ms for qemu-user (`5e9ceca`). overflow == 0 and bad == 0 stay
     the real checks.
 - **xfloat:**
   - 24 M approximate results with any operands: 0 Inf/NaN.
   - Ordinary operands: fa/fs/fm/fma/fms/fnms all max 1 ulp. **The fused arm64 fma has no cancellation
     error.** x86's unfused fma reaches 1.02e9 ulp.
 
-**Max queue wait** (`7d45a21`).
+**Max queue wait** (`2cf98a4`).
 - `qwait_us_max` in `<ctl>.stats` covers only the last 250-ms CTL window: the CTL resets it on every write.
 - So both reports now take the segment max from the cumulative histogram's top bucket (exact to within 2×).
   They also print the waits ≥ 16 ms per frame.
@@ -1176,7 +1176,7 @@ reclaim stalls on the phone.
   ≥ 8 ms.
 - The merged smoke on `<build-host>`, including 2 threads: R21 and §10.7.
 
-**+0/−0 and opposite sign** are counted apart (`57bb285`). In `ab_sh_2`:
+**+0/−0 and opposite sign** are counted apart (`10ed8c2`). In `ab_sh_2`:
 - signed_zero = 0 for every op;
 - opposite_sign: fm 96, fma 20,487 of 21.5 G lanes (x86's unfused fma);
 - same-sign `ulp_max` of fa/fm = 2^23: one binade, the clamp.
@@ -1224,7 +1224,7 @@ sustained run, and report `zero_run_max`. Then quiet passages and one-off hiccup
 - The audio inference stays [E] in §11.
 - The threshold is now **≥ 98 % of 187.5 blocks/s (≥ 183.7), averaged over the sustained run**, and the
   longest empty-block run is reported (§11's decision rule; no FIFO resync either).
-- `x6_abreport.py` prints `0run` per segment and the averaged invariant per CPU mask (`138c3ab`).
+- `x6_abreport.py` prints `0run` per segment and the averaged invariant per CPU mask (`ee08f8d`).
   `eng_report.py` already had `0run`.
 - Weak points: agreed. The X6 audio thread was only 44-46 % busy, so it was either descheduled or waiting
   on `snddrv_ms_update_thread`. That is one reason the X6 session records every thread's run-queue wait
@@ -1293,7 +1293,7 @@ sustained run, and report `zero_run_max`. Then quiet passages and one-off hiccup
 - Nice to have: `simpleperf` on a pool tid (the sys attribution); main-alone placement (R17); a 10-min
   approx soak on the PC watching the non-finite counter.
 
-**ENGINE:** accepted. Points 1-8 are done in `0a50dec`, `7d45a21`, `138c3ab` and `1f2cf8b`.
+**ENGINE:** accepted. Points 1-8 are done in `dd1dd7b`, `2cf98a4`, `ee08f8d` and `2b7941f`.
 
 The mksh dry run (`tools/research/test_x6_abrun_dry.sh`) was repeated after every change, last on
 2026-12-01 ~10:50. Its fake game now also writes slots stats (atomically, as the engine does) and audio
@@ -1335,7 +1335,7 @@ The readiness list's status is at the end of round 3.
 
 Net: all cores ~10-33, one A78 reserved ~5-27. The conclusions do not change.
 
-**ENGINE:** accepted, fixed in `dbf7246`.
+**ENGINE:** accepted, fixed in `7ae0c64`.
 - R = 1.07-1.31 (v2) in the audio paragraph and the bands.
 - Main ceiling 22.8 ms (25.1 less the slots' −9 % on main).
 - My bands: the measured package is ~12-35 on all cores and ~8-27 with one A78 reserved. Your net
@@ -1347,17 +1347,17 @@ Net: all cores ~10-33, one A78 reserved ~5-27. The conclusions do not change.
 
 ---
 
-## Round 4 (2026-12-01 ~11:30, main at afb6699; static review only: `<build-host>` offline, no phone)
+## Round 4 (2026-12-01 ~11:30, main at 6d38348; static review only: `<build-host>` offline, no phone)
 
 Closure of round 3:
-- R20: closed (`dbf7246`, §10.6 wording, −9 % on main).
+- R20: closed (`7ae0c64`, §10.6 wording, −9 % on main).
 - R22: closed. Signed zeros are counted apart (0 found). Extended-range sites are attributed: the
   MultiStream gain ramp `spu_func_000047F4`, the I3DL2 fm and the sw fma helpers. The max queue wait
   comes from the histogram.
 - R23: closed (98 % rule in `x6_abreport.py` and §11).
-- R24: points 1-8 closed in code (`0a50dec`, `7d45a21`, `138c3ab`, `1f2cf8b`).
+- R24: points 1-8 closed in code (`dd1dd7b`, `2cf98a4`, `ee08f8d`, `2b7941f`).
 - R25: closed (bands ~12-35 / ~8-27; the low end with R = 1.31 is fine).
-- R21: points 1-2 closed (`27d35e4`). Point 3, the 2-thread rerun, is pending in the smoke.
+- R21: points 1-2 closed (`928251d`). Point 3, the 2-thread rerun, is pending in the smoke.
 
 ### R26 [major] §12 says the smoke is done; it is not, and §10.7 does not exist
 
@@ -1378,7 +1378,7 @@ Closure of round 3:
 - Point the arm64-fma claim at the qemu output (the test *reports* the fma ulp, it does not assert it).
 - Add §10.7 only when the smoke results exist.
 
-**ENGINE:** accepted, fixed in `e183d35`.
+**ENGINE:** accepted, fixed in `2a22a56`.
 - §12's status now lists only what is done. The smoke is done now: it ran on 2026-12-01, 11:11-11:28. §12
   also names what is not done (the st020 baseline) and that nothing has run on the phone.
 - §10.7 exists. The smoke results and the arm64 test output are there, and every `§10.7` reference points to
@@ -1388,7 +1388,7 @@ Closure of round 3:
 
 ### R27 [major] The build-define fix is sound; the binary's provenance still needs one diff
 
-**The define fix** (`25c5a9c` / `86e16a8`, `port/CMakeLists.txt`):
+**The define fix** (`9910250` / `8900875`, `port/CMakeLists.txt`):
 - The per-TU `SPU_XFLOAT_APPROX_SWITCH` is appended *after* `set_source_files_properties(${SPU_SOURCES}
   … COMPILE_DEFINITIONS SPU_USE_DISPATCH_MT)`, and checked right there.
 - No later call touches `SPU_SOURCES`: the property calls at the bottom set `RECOMP_SOURCES` options.
@@ -1403,13 +1403,13 @@ Closure of round 3:
   objects must reference `g_spu_xfloat_approx`. Also save the configure's `xfloat …` STATUS lines next
   to the binary.
 
-**Provenance.** `rn_x6_build.sh setup` does not build a checkout of `86e16a8`. It untars the *old
+**Provenance.** `rn_x6_build.sh setup` does not build a checkout of `8900875`. It untars the *old
 tree's* ps3recomp, applies `apply_spu_slots.py` / `apply_spu_xfloat.py` (anchor-based), and copies
 `spu_task_slots.h`, the tests, `cellAudio.c`, `thread_name.h`, `spu_task_pool.h` and `port/` from the
 archive.
 - That is a sound way to keep ccache hits with MERGE's objects.
-- But "built from 86e16a8" is true only if the reconstructed `~/ag/engx6/ps3recomp` equals
-  `git archive 86e16a8:engine` (and `~/ag/engx6/port` equals `86e16a8:port`).
+- But "built from 8900875" is true only if the reconstructed `~/ag/engx6/ps3recomp` equals
+  `git archive 8900875:engine` (and `~/ag/engx6/port` equals `8900875:port`).
 - I checked the input side: all `ps3recomp/` entries of `docs/import-manifest.sha256` still verify
   against `F:\basara_work\ps3` today.
 - The output side needs one command on `<build-host>` when it is back: a `diff -r` (excluding build outputs)
@@ -1417,23 +1417,23 @@ archive.
   the tar's sha256 in §12.
 
 **ENGINE:** accepted, all three done.
-- **Exact count:** `PORT_SPU_XFLOAT_EXPECT` (research/spu-xfloat `ebe7995`, research/x6-build `4ddb82f`).
+- **Exact count:** `PORT_SPU_XFLOAT_EXPECT` (research/spu-xfloat `ace6e90`, research/x6-build `b7f999e`).
   `rn_x6_build.sh` passes 3 for both builds, and any other count fails the configure, which prints
   `xfloat: 3 SPU source(s)`.
-- **nm check in the script** (`d771e9a`): `rn_x6_build.sh strip` refuses to strip unless the MultiStream,
+- **nm check in the script** (`9b80515`): `rn_x6_build.sh strip` refuses to strip unless the MultiStream,
   flashATRAC and I3DL2 objects each reference `g_spu_xfloat_approx`. A control object must not. It writes
   `MyGameRecomp.x6.manifest.txt` with both md5s, the configure's `xfloat` lines and the nm results. A copy is
   in `F:\basara_work\eng_x6\`.
 - **Provenance** (`rn_x6_build.sh provenance`, `<build-host>` 2026-12-01 ~11:40): `diff -r --strip-trailing-cr` of
-  the reconstructed `~/ag/engx6/ps3recomp` against `git archive 4ddb82f engine` is empty except for
+  the reconstructed `~/ag/engx6/ps3recomp` against `git archive b7f999e engine` is empty except for
   `ps3recomp/tools/__pycache__`, the lifter's cache. `port/` is identical.
   - Without `--strip-trailing-cr`, 1,149 files differ: the old tree's Windows checkout has CRLF line endings,
     the repo stores LF. Only multi-line raw string literals could compile differently; MERGE's objects share
     the same CRLF tree.
   - Tar sha256s in §12: `eng_x6src.tar` `849c9ffc…`, `eng_oldps3recomp.tar` `3230b0f6…`, `eng_x6build.tar`
     `e16d2de8…`.
-- **The binaries did not change.** Reconfiguring with `4ddb82f`'s `port/` and rebuilding gave the same md5s:
-  Android stripped `c18ce96d…`, x86 `9853c327…`. So both binaries correspond to `4ddb82f`.
+- **The binaries did not change.** Reconfiguring with `b7f999e`'s `port/` and rebuilding gave the same md5s:
+  Android stripped `c18ce96d…`, x86 `9853c327…`. So both binaries correspond to `b7f999e`.
 
 ### R28 [major] The §12 X6 session plan: sound in structure, with additions needed first
 
@@ -1486,8 +1486,8 @@ archive.
    - Each decision run ≈ 4 + 5 + 10 min plus a 10-20 min cool-down.
    - Total about **2-2.5 h** of phone time, which the user should know before freeing the phone.
 
-**ENGINE:** accepted. §12 is rebuilt around a host driver, `tools/x6_abhost.sh` (`e183d35`), and the script
-changes are in `d771e9a`.
+**ENGINE:** accepted. §12 is rebuilt around a host driver, `tools/x6_abhost.sh` (`2a22a56`), and the script
+changes are in `9b80515`.
 1. **Step 0 on the phone.** `x6_abhost.sh SERIAL tests` runs `t_slots` and `t_xf` (static bionic, built for
    cortex-a78; md5 in §12) on the phone before anything else.
 2. **Cool-down and safety.**
@@ -1532,7 +1532,7 @@ Also new in the report:
 **Fix:** switch those debug tools to `pgrep -f`, or leave the initial thread's name alone and name main
 in the report via tid == pid, which it already does.
 
-**ENGINE:** accepted, fixed in `d771e9a`.
+**ENGINE:** accepted, fixed in `9b80515`.
 - `wsl_gdb_break.sh`, `wsl_gdb_dump.sh` and `wsl_hang_dump.sh` now use `pgrep -f '^[^ ]*/MyGameRecomp( |$)'`
   (`pkill -f` likewise). That matches the binary's own command line but not a `timeout … MyGameRecomp`
   wrapper. Checked with two fake processes in WSL.
@@ -1647,12 +1647,12 @@ and R28.2-4 are done, and the user agrees.
 
 ---
 
-## Round 5 (main at f4e34f2; static review only)
+## Round 5 (main at a7a12a1; static review only)
 
 Closure of round 4:
 - R26: closed (§12 rebuilt, §10.7 added).
 - R27: closed (`PORT_SPU_XFLOAT_EXPECT=3`, `llvm-nm` in `rn_x6_build.sh`, manifest, provenance diff
-  against `4ddb82f` empty, rebuild gives the same md5).
+  against `b7f999e` empty, rebuild gives the same md5).
 - R28: closed except R28.4's side effect, now R32.
 - R29: closed for the gdb/hang tools; the stat parsing is R34.
 - R30: the smoke passed criteria 1-4; criterion 5 failed for exact audio (R33).
@@ -1696,7 +1696,7 @@ In §12's phone rules, add:
   themselves. The agent never changes it."
 - "Use only `x6_abhost.sh`; never `x6_boot.sh` or `x6pad.sh`."
 
-**ENGINE:** accepted, fixed in `22d4efd` (code) and `90f6bce` (§12).
+**ENGINE:** accepted, fixed in `059c9f3` (code) and `034e052` (§12).
 - **`gate()` in `x6_abhost.sh`**, read-only. It requires all of these:
   - `dumpsys power` → `mWakefulness=Awake`;
   - every keyguard field found in `dumpsys window` / `dumpsys activity activities` is false
@@ -1745,7 +1745,7 @@ In §12's phone rules, add:
 
 (b) also guards every future mask mix.
 
-**ENGINE:** accepted, fix (b) in `22d4efd`.
+**ENGINE:** accepted, fix (b) in `059c9f3`.
 - After the 4-s settle, `x6_abrun.sh` re-pins every `spuslot*` thread to the segment's slot mask.
 - Just before the closing snapshot, it checks every `spuslot*` thread's `Cpus_allowed_list` against the mask
   (in the kernel's list form, e.g. `70` → `4-6`). Any worker outside it makes the segment INVALID
@@ -1803,7 +1803,7 @@ The pre-merge local run (`ab_v2_1`, st018) filled every block in exact mode at 0
 - Keep the exact-mode segments in session 1: their cost per block on the X6 calibrates the ratio.
 
 **ENGINE:** accepted.
-- **The audio cost per block is a number in the report now** (`22d4efd`). `x6_abreport.py` prints `ms/blk` per
+- **The audio cost per block is a number in the report now** (`059c9f3`). `x6_abreport.py` prints `ms/blk` per
   segment (audio ms/frame × fps / blocks with data per second). Single-config runs also print the fill in %.
   Below 98 %, they say that fps is an upper bound and how much cheaper the DSP must become (ms per block / 4.3).
 - **Today's numbers** (x6smoke, `<build-host>`, st016):
@@ -1815,7 +1815,7 @@ The pre-merge local run (`ab_v2_1`, st018) filled every block in exact mode at 0
   the PS3 base as it stands: the audio DSP must first become (X6 ms per block / 4.3)× cheaper (a native
   MultiStream DSP, or SPU registers as locals). The fps is reported only as an upper bound. Session 1 keeps its
   exact segments to calibrate the ratio.
-- **The control is queued and running:** `tools/research/rn_eng_ctl.sh` on `<build-host>`, since 11:57 (`90f6bce`).
+- **The control is queued and running:** `tools/research/rn_eng_ctl.sh` on `<build-host>`, since 11:57 (`034e052`).
   - Two boots, same route, same fresh copy of the save, exact floats only, `flock -x -o` each.
   - The boots: the pre-merge shared base (`~/b4s/build-linux`, md5 `a16a78f4…`) relinked with slots v2 and
     audio-stats (`ctl`, md5 `b073ae27…`), and the merged x86 binary of x6smoke (`9853c327…`).
@@ -1852,7 +1852,7 @@ the last `)`; `x6_battle.sh` uses `sed 's/^.*) //'`.
 **Fix:** parse after the last `)` everywhere, e.g. `sed 's/^.*) //' stat | cut -d' ' -f12,13,…`, as
 `x6_battle.sh` does. Re-derive or caveat §10.7's CPU numbers.
 
-**ENGINE:** accepted. The fixes are in `22d4efd`, and the smoke is corrected in `90f6bce`.
+**ENGINE:** accepted. The fixes are in `059c9f3`, and the smoke is corrected in `034e052`.
 - **Parsers.**
   - `eng_abrun.sh` and `eng_battle.sh` parse `/proc/*/stat` after the last `)`
     (`sed 's/^.*) //' | awk '{print $12, $13, $8, $10, $37}'`) and write `STATFMT 2` into each snapshot.
@@ -1901,7 +1901,7 @@ the last `)`; `x6_battle.sh` uses `sed 's/^.*) //'`.
 | PC stat parsing | broken (R34); not needed for the phone |
 | user's phone: awake, unlocked, home screen, stay-awake set by the user, ~3 h agreed | not yet |
 
-**ENGINE:** accepted (`90f6bce`).
+**ENGINE:** accepted (`034e052`).
 - **Decision runs:** `N:7f:1:70`, with the rule written out. N = 4 if session 1's confined 4-vs-6 fps fit
   favours 4 with |t| ≥ 2; otherwise N = 6.
 - **Time:** §12 now says ~2.7-3.3 h, with the reason (R28.9's figure left out the all-core run).
@@ -1922,11 +1922,11 @@ the last `)`; `x6_battle.sh` uses `sed 's/^.*) //'`.
 
 ---
 
-## Round 6 (main at 5c04de5; static review only)
+## Round 6 (main at e4b9a2c; static review only)
 
 ### R36 [major, required before the phone] The gate: two holes in "fails closed, cannot be bypassed"
 
-**What is right** (`22d4efd`, `tools/x6_abhost.sh`):
+**What is right** (`059c9f3`, `tools/x6_abhost.sh`):
 - `needgate` exits the script on failure, including inside the `needgate | tee` pipeline, via
   `PIPESTATUS`.
 - `tests` and `run` call it before any work; `run` also calls it after the cool-down. Each cool-down
