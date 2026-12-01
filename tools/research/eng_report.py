@@ -80,7 +80,7 @@ def analyse(d):
             r["cat"] = "main"
         elif tid in names:
             r["cat"] = names[tid]
-        elif r["comm"].startswith("spupool"):
+        elif r["comm"].startswith(("spupool", "spuslot")):
             r["cat"] = "pool"
         elif r["comm"] and r["comm"] not in ("MyGameRecomp", t1.get(pid, {}).get("comm", "MyGameRecomp")):
             r["cat"] = r["comm"]
@@ -142,7 +142,27 @@ def ab(a_dirs, b_dirs):
               " ".join("%.2f" % v for v in vb), mb / ma if ma else 0))
 
 
+def table(dirs):
+    """One line per run/segment: fps, process CPU, and the main thread, the pool and the two busiest others."""
+    print("%-24s %6s %6s %5s %6s %6s %6s %6s %6s %7s %6s %6s" % ("segment", "fps", "proc", "sys", "pool", "p.inv", "p.rqw",
+          "main", "m.rqw", "2nd", "3rd", "t/f"))
+    for d in dirs:
+        x = analyse(d)
+        cats = x["cats"]
+        pool = cats.get("pool", dict(ut=0, st=0, inv=0, wait=0))
+        main = cats.get("main", dict(ut=0, st=0, wait=0))
+        others = sorted(((c["ut"] + c["st"], n) for n, c in cats.items() if n not in ("pool", "main", "other")), reverse=True)
+        o = ["%.1f" % v for v, n in others[:2]] + ["-", "-"]
+        print("%-24s %6.2f %6.1f %5.1f %6.1f %6.0f %6.1f %6.2f %6.2f %7s %6s %6.1f" % (
+            os.path.basename(d.rstrip("/"))[:24], x["fps"], x["proc"]["ut"] + x["proc"]["st"], x["proc"]["st"],
+            pool["ut"] + pool["st"], pool["inv"], pool["wait"], main["ut"] + main["st"], main["wait"], o[0], o[1], x["tpf"]))
+    print("(ms CPU per frame; p.inv = pool involuntary switches/frame; rqw = run-queue wait ms/frame; t/f = SPU tasks/frame)")
+
+
 if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "--table":
+        table(sys.argv[2:])
+        sys.exit(0)
     if len(sys.argv) > 1 and sys.argv[1] == "--ab":
         i = sys.argv.index("--")
         ab(sys.argv[2:i], sys.argv[i + 1:])

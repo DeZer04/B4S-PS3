@@ -1,24 +1,28 @@
 #!/bin/bash
 # In-run A/B: boot once into battle, then measure alternating segments with the SPU task scheduler switched
 # at runtime (PS3RECOMP_SPU_TASK_SLOTS_CTL) and, optionally, the process confined to fewer vCPUs.
-#   eng_abrun.sh TAG BINARY SEG_SECONDS "MODE:CPUS MODE:CPUS ..." [VAR=value ...]
+#   eng_abrun.sh TAG BINARY SEG_SECONDS "MODE:CPUS[:XF] MODE:CPUS[:XF] ..." [VAR=value ...]
 #   MODE: what goes into the control file (0 = the task pool, N = N run slots)
-#   CPUS: "all" or a taskset list such as 0,2,4,6 (applied to every thread with taskset -a -p)
+#   CPUS: "all" or a taskset list such as 0,2,4,6 (applied to every thread with taskset -a -p), or
+#         MAIN/OTHER such as 0/2,4: the main PPU thread alone on MAIN, every other thread on OTHER
+#   XF:   optional, 0/1 into the SPU xfloat control file (research/spu-xfloat builds)
 # Each segment: switch, settle 4 s, snapshot, SEG_SECONDS, snapshot. Output /mnt/f/basara_work/eng_runs/TAG/segNN_*/
 # with the same files eng_report.py reads, plus tasks.txt (the pool's task counter at both ends).
+# PERF_SEG=<n> (env of this script) samples segment n with perf (user-space cpu-clock, all threads).
+# Other hosts: ENG_HOME (default ~/eng), ENG_OUT, ENG_DISC, ENG_FLASH, ENG_EBOOT.
 TAG=$1; BIN=$2; SEG=$3; SEGS=$4; shift 4
-E=$HOME/eng; R=$E/run; PADF=$R/pad.txt; CTL=$R/slots.ctl; OUT=/mnt/f/basara_work/eng_runs/$TAG
+E=${ENG_HOME:-$HOME/eng}; R=$E/run; PADF=$R/pad.txt; CTL=$R/slots.ctl; XCTL=$R/xfloat.ctl; OUT=${ENG_OUT:-/mnt/f/basara_work/eng_runs}/$TAG
 TOOLS=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p $OUT
 MENU=$(cat $TOOLS/pad_to_battle_st018.txt | tr ',' '\n' | awk -F: '$1<=300' | paste -sd,)
-: > $PADF; echo 0 > $CTL
-export PS3_VFS_ROOT=/mnt/f/basara_work/ps3/disc/BLJM61248 PS3_DEV_FLASH=/mnt/f/basara_work/ps3/rpcs3/dev_flash
+: > $PADF; echo 0 > $CTL; echo 0 > $XCTL
+export PS3_VFS_ROOT=${ENG_DISC:-/mnt/f/basara_work/ps3/disc/BLJM61248} PS3_DEV_FLASH=${ENG_FLASH:-/mnt/f/basara_work/ps3/rpcs3/dev_flash}
 export PS3_HDD0_ROOT=$R/hdd0 PS3_HDD1_ROOT=$R/hdd1 PS3_TITLE=BLJM61248
 export PAD_ALWAYS_CHANGE=1 PAD_SCRIPT="$MENU" PAD_FILE=$PADF PS3_RSX_NULL_NODRAW=1 PS3_VERBOSE=0 PS3RECOMP_SPU_TASK_POOL=1
-export PS3RECOMP_SPU_TASK_SLOTS_CTL=$CTL
+export PS3RECOMP_SPU_TASK_SLOTS_CTL=$CTL PS3RECOMP_SPU_XFLOAT_CTL=$XCTL
 for kv in "$@"; do export "$kv"; done
 cd $R; ulimit -c 0
-timeout -s INT 1500 $BIN $HOME/b4s/eboot/EBOOT.elf > $R/run.log 2>&1 &
+timeout -s INT 1800 $BIN ${ENG_EBOOT:-$HOME/b4s/eboot/EBOOT.elf} > $R/run.log 2>&1 &
 sleep 2; PID=$(pgrep -f "^$BIN " | head -1)
 echo "pid=$PID bin=$BIN seg=$SEG segs=$SEGS env=$*" | tee $OUT/info.txt
 md5sum $BIN | cut -c1-32 >> $OUT/info.txt
@@ -47,25 +51,36 @@ if [ $TB != 0 ]; then
   sleep 16
   i=0; curcpus=all
   for spec in $SEGS; do
-    i=$((i+1)); mode=${spec%%:*}; cpus=${spec#*:}
-    D=$OUT/$(printf "seg%02d_m%s_c%s" $i $mode $(echo $cpus | tr ',' '-')); mkdir -p $D
-    echo $mode > $CTL
+    i=$((i+1)); IFS=: read -r mode cpus xf <<< "$spec"; xf=${xf:-0}
+    D=$OUT/$(printf "seg%02d_m%s_c%s_x%s" $i $mode $(echo $cpus | tr ',/' '-_') $xf); mkdir -p $D
+    echo $mode > $CTL; echo $xf > $XCTL
     if [ "$cpus" != "$curcpus" ]; then
-      if [ "$cpus" = all ]; then taskset -a -p -c 0-$(( $(nproc) - 1 )) $PID > /dev/null; else taskset -a -p -c $cpus $PID > /dev/null; fi
+      if [ "$cpus" = all ]; then taskset -a -p -c 0-$(( $(nproc) - 1 )) $PID > /dev/null
+      elif [ "${cpus#*/}" != "$cpus" ]; then   # MAINSET/OTHERSET, e.g. 0/2,4: the main PPU thread alone on 0
+        taskset -a -p -c ${cpus#*/} $PID > /dev/null; taskset -p -c ${cpus%%/*} $PID > /dev/null
+      else taskset -a -p -c $cpus $PID > /dev/null; fi
       curcpus=$cpus
     fi
     sleep 4
     kill -0 $PID 2>/dev/null || { echo "process gone before seg $i" | tee -a $OUT/info.txt; break; }
     c0=$(grep -c "SetPrepareFlip" $R/run.log); u0=$(cut -d" " -f1 /proc/uptime); k0=$(tasks_now); snap $D/cpu0.txt
-    sleep $SEG
+    if [ "${PERF_SEG:-0}" = "$i" ]; then   # PERF_SEG=<n>: sample segment n (user space, all threads)
+      perf record -e cpu-clock -F 999 -p $PID -o $R/perf_seg.data -- sleep $SEG > /dev/null 2>&1
+    else sleep $SEG; fi
     c1=$(grep -c "SetPrepareFlip" $R/run.log); u1=$(cut -d" " -f1 /proc/uptime); k1=$(tasks_now); snap $D/cpu1.txt
     grep "pid=" $OUT/info.txt > $D/info.txt
     echo "$k0 $k1" > $D/tasks.txt
-    echo "TAG=$TAG seg=$i mode=$mode cpus=$cpus flips=$((c1-c0)) window=$(awk -v a=$u0 -v b=$u1 'BEGIN{printf "%.2f", b-a}')s fps=$(awk -v a=$c0 -v b=$c1 -v x=$u0 -v y=$u1 'BEGIN{printf "%.2f", (b-a)/(y-x)}') tasks/frame=$(awk -v a=$k0 -v b=$k1 -v f=$((c1-c0)) 'BEGIN{ if (f>0) printf "%.1f", (b-a)/f}')" | tee $D/result.txt | tee -a $OUT/segments.txt
+    echo "TAG=$TAG seg=$i mode=$mode cpus=$cpus xf=$xf flips=$((c1-c0)) window=$(awk -v a=$u0 -v b=$u1 'BEGIN{printf "%.2f", b-a}')s fps=$(awk -v a=$c0 -v b=$c1 -v x=$u0 -v y=$u1 'BEGIN{printf "%.2f", (b-a)/(y-x)}') tasks/frame=$(awk -v a=$k0 -v b=$k1 -v f=$((c1-c0)) 'BEGIN{ if (f>0) printf "%.1f", (b-a)/f}')" | tee $D/result.txt | tee -a $OUT/segments.txt
   done
 fi
 kill -INT $PID 2>/dev/null; sleep 4; kill -9 $PID 2>/dev/null
 grep -E "SPU task slots|task pool:|ERROR|FATAL|signal|stall" $R/run.log | tail -40 > $OUT/log_tail.txt
 gzip -c $R/run.log > $OUT/run.log.gz
+if [ -f $R/perf_seg.data ]; then
+  perf report -i $R/perf_seg.data --no-children --sort comm,sym --stdio 2>/dev/null | grep "%" | grep -v "^#" | head -200 > $OUT/perf_comm_sym.txt
+  perf report -i $R/perf_seg.data --no-children --sort tid,sym --stdio 2>/dev/null | grep "%" | grep -v "^#" | head -400 > $OUT/perf_tid_sym.txt
+  perf report -i $R/perf_seg.data --no-children --sort tid --stdio 2>/dev/null | grep "%" | grep -v "^#" | head -60 > $OUT/perf_tid.txt
+  rm -f $R/perf_seg.data
+fi
 for D in $OUT/seg*/; do [ -f $D/cpu1.txt ] && python3 $TOOLS/research/eng_report.py $D > $D/report.txt 2>&1; done
 cat $OUT/segments.txt

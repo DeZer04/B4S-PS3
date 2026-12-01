@@ -22,6 +22,13 @@ open question; see `docs/research/engine-optimal.md` for the engine research and
   by 60 s instead of the real 70 s window.
 - RSX on Android (Vulkan backend + Turnip) is being built in `android-app/` (agent APK3, unfinished).
 
+## Research branches
+
+- `research/spu-slots`: a bounded SPU task scheduler (`PS3RECOMP_SPU_TASK_SLOTS=N`, run-time switch
+  `PS3RECOMP_SPU_TASK_SLOTS_CTL`), see `docs/research/engine-optimal.md` §10.1.
+- `research/spu-xfloat`: an opt-in approximate SPU float mode for selected lifted programs
+  (`-DSPU_XFLOAT_APPROX_SWITCH` per TU, `PS3RECOMP_SPU_XFLOAT_APPROX` / `PS3RECOMP_SPU_XFLOAT_CTL`), §10.2.
+
 ## Layout
 
 | Path | What |
