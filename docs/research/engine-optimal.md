@@ -21,7 +21,8 @@ Labels used below: **[M]** measured (with the source), **[E]** estimated (with t
   - `research/spu-slots` (6 run slots, like 6 SPUs; v2 with an adaptive stall valve and unit tests):
     **-19 to -21 % process CPU, -41 % pool CPU, involuntary switches 700-1200 → 0 with idle cores**;
     **no fps effect when starved to 2 vCPUs** (-0.3 ± 0.4 fps with a time term; round 1's +2.6 % was
-    drift). Its X6 effect cannot be measured on the PC.
+    drift); **+8 % fps (t 5.2) on the locked `<build-host>` run, CPU-bound on 16 threads** (§10.6). Its X6 effect
+    cannot be measured on a PC.
   - `research/spu-xfloat` (approximate floats on the audio programs; v2 is NaN/Inf-free by construction
     and has a shadow mode): **the audio thread -42 % (hardened; -55 % unhardened), process -8 to -12 %**,
     the audio output unchanged by every numeric check (blocks/s, non-finite, clipping, RMS, peak).
@@ -29,8 +30,9 @@ Labels used below: **[M]** measured (with the source), **[E]** estimated (with t
     blocks/s, on 2 vCPUs only 68-77 % of them.** On the X6 it needs ~1.8-2.3 A78-s/s exact, ~1.05-1.3 with
     approximate floats [E]; run4's 0.445 s/s implies most audio blocks were dropped there.
   - A dedicated core for main on 2 vCPUs: -28 % fps (don't starve the other frame-critical threads).
-- **Projection** (§11, round 2): the measured package gives **~12-32 fps CPU-only on all cores, ~8-27 with
-  one A78 kept for RSX**; the spread is the unknown X6 slots effect and the audio's real-time load.
+- **Projection** (§11, round 2): the measured package gives **~10-32 fps CPU-only on all cores, ~5-29 with
+  one A78 kept for RSX**; the spread is the unknown X6 slots effect and the audio's real-time load
+  (0.8-1.9 A78-s/s with approximate floats).
 - **Call:** the ≥ 35 fps CPU-only gate is **unlikely**; with a core for the renderer it is a **no-go** on
   current evidence. The X6 run (`tools/x6_abrun.sh`, not run: the phone is off limits) decides the slots
   step and the audio load. Decision rule: cpu0-6, median of ≥ 3 sustained runs with audio in real time:
@@ -503,6 +505,33 @@ counts from boot to the end of a 3-min battle window. Data: `docs/research/data/
 - Shadow mode doubles the float work, so in this run the audio thread filled only ~98 of 187.5 blocks/s even
   with idle cores: a diagnostic build, not for fps.
 
+### 10.6 The locked `<build-host>` run (`rn_ab1`) [M]
+
+`<build-host>` (i7-10870H, 8C/16T, non-hybrid), under `flock -x`, the shared **pre-merge** base relinked with
+slots v1 and unhardened audio xfloat v1, st021 with patch+DLC, segments from B+20 (queued before round 2).
+Data: `docs/research/data/rn_ab1.txt`. During this run the host was **below the 60 fps cap even on all 16
+threads** (~49 fps with the pool; earlier locked runs of the same base reached 60.4), so here fps is the
+metric on all cores; the cause was not checked (a laptop warm from hours of NDK builds is the likely one).
+
+| arm | segments | fps | process CPU | pool | audio thread |
+|---|---|---|---|---|---|
+| 16 threads, pool (A/A first: 49.9, 48.9) | 1, 2, 4, 6, 8 | 48.1-49.9 | 93.6-97.0 | 49.1-51.5 | 15.3-15.6 |
+| 16 threads, 6 slots | 3, 5, 7 | 51.2-54.2 | 74.0-77.5 | 29.2-30.7 | 14.3-15.2 |
+| 16 threads, slots, approx audio floats (v1) | 9, 11, 13 | 51.6-52.6 | 73.8-74.2 | 30.0-30.7 | 11.8-12.2 |
+| 16 threads, slots, exact | 10, 12, 14 | 51.9-53.4 | 75.7-76.4 | 29.8-30.3 | 14.5-14.9 |
+| 2 threads (0,2) | 15 pool, 16 slots, 17 pool | 35.1, 40.2, 23.3 | 51.0, 44.6, 65.4 | | |
+
+- **Slots, CPU-bound on a non-hybrid 16-thread CPU: +3.9 fps (+8 %, se 0.74, t 5.2, time term fitted)**,
+  process CPU -21 %, pool -41 %, sys -37 %. So the slots do raise fps when the host is CPU-bound with many
+  hardware threads, the regime closest to the X6's 8 slow cores; on the local 2-vCPU arm they did not
+  (§10.4). The X6 size of the effect stays unmeasured.
+- **Approximate audio floats: the audio thread -19 % only** (14.7 → 12.0 ms/frame; -42 to -55 % locally on
+  st018), fps -0.1 (n.s.). The float share of the audio work depends on the scene/data (st021 with DLC
+  here), so the saving is 19-55 %; §11 uses that range.
+- **2 threads: the game stopped flipping** after segment 17 (pool mode at the time; the audio task kept
+  running) and stayed at 0 fps for segments 18-20. Not analysed; on the local PC no 2-vCPU segment ever
+  stalled (4 runs). Recorded as an open risk for starved hosts.
+
 ## 11. X6 projection and the 35 fps gate (round 2: REVIEW R15, R16, R18)
 
 **What changed since round 1.** (1) The PC cannot show the slots' X6 effect: with idle cores they remove
@@ -520,8 +549,9 @@ per-frame work: main 2.6, nativeFiber 3.2 (the audio thread's 2.9 is not a compu
 audio blocks).
 
 **Audio, real time (R18).** On this PC, filling all 187.5 blocks/s costs 11.8 ms/frame × 60 = **0.71 s/s
-exact, 0.41 s/s with the hardened approximate floats**. × 2.6-3.2 → **the X6 needs 1.8-2.3 A78-s/s exact,
-1.05-1.3 approximate** to keep real time. run4 gave the audio thread 0.445 s/s, so it most likely filled
+exact, 0.41 s/s with the hardened approximate floats** (st018; the approximate saving was only 19 % on
+`<build-host>`'s st021, §10.6). × 2.6-3.2 → **the X6 needs 1.8-2.3 A78-s/s exact, ~0.8-1.9 approximate** to keep
+real time. run4 gave the audio thread 0.445 s/s, so it most likely filled
 only ~20-25 % of the blocks [E: no audio counter in run4; the new X6 driver records it]. This is a fixed
 load of roughly one A78 even with approximate floats, independent of fps.
 
@@ -537,19 +567,19 @@ less background load); one A78 for the renderer: C − 1000.
 | merged patch only, exact audio, pool as today | 254 | 1.8-2.3 | ~7-12 | ~3-8 |
 | + slots: pool 142 (only the PC-starved -22 %) | 214 | 1.8-2.3 | ~8-15 | ~5-10 |
 | + slots: pool 33 (the X6 excess fully gone) | 105 | 1.8-2.3 | ~16-29 | ~7-20 |
-| **measured package: + approx. audio floats**, pool 142 → 33 | 214 → 105 | 1.05-1.3 | **~12-32** | **~8-27** |
-| + PPU lifter work (main -25 %, nativeFiber -40 %, other -15 %) | 196 → 90 | 1.05-1.3 | ~13-42 | ~9-31 |
-| + an audio DSP 2x cheaper (native or better lifted code) | 196 → 90 | 0.5-0.65 | ~16-43 (main-capped ~45) | ~12-37 |
+| **measured package: + approx. audio floats**, pool 142 → 33 | 214 → 105 | 0.8-1.9 | **~10-32** | **~5-29** |
+| + PPU lifter work (main -25 %, nativeFiber -40 %, other -15 %) | 196 → 90 | 0.8-1.9 | ~10-43 | ~6-34 |
+| + an audio DSP 2x cheaper (native or better lifted code) | 196 → 90 | 0.4-0.95 | ~15-43 (main-capped ~45) | ~10-38 |
 
 Bounds: low = pool 142, C = 4150, the high R, clock 0.90; high = pool 33, C = 5000, the low R, clock 0.95,
 then the main ceiling (~34 now, ~45 with the lifter work). Example, the measured package, high end with a
-renderer core: (4000 − 1050) / 105 × 0.95 = 26.7.
+renderer core: (4000 − 800) / 105 × 0.95 = 29.0.
 
 **Go/no-go (REVIEW R15 accepted, made stricter by R18).**
-- **Gate as stated (≥ 35 fps CPU-only, all cores): unlikely.** The measured package's band is ~12-32 and
+- **Gate as stated (≥ 35 fps CPU-only, all cores): unlikely.** The measured package's band is ~10-32 and
   its top needs the X6 pool excess to vanish completely; only the PPU lifter work plus a cheaper audio DSP
   put 35 inside the band. Round 1's 30-38 was the optimistic half and left out the audio's real-time load.
-- **With one A78 kept for the renderer: no-go on current evidence** (~8-27, ~12-37 only with every
+- **With one A78 kept for the renderer: no-go on current evidence** (~5-29, ~10-38 only with every
   estimated change). That is below or at the PS4-base port's ~28 fps with rendering.
 - **The X6 measurement decides the slots step and the audio load** (`tools/x6_abrun.sh`, §12); nothing on
   the PC can.

@@ -542,8 +542,11 @@ and at the end and two ABBA blocks (the second BAAB), and fitted with a time ter
 t -0.8, drift +0.31 fps per segment**. So round 1's "+2.6 %" was drift; §10.2 and the summary now say "not
 established" / "no fps effect". The xfloat fps effect is stated as "+2 to +9 %, magnitude not established".
 Jobs/frame and DMA bytes/frame per segment are not added (the task count stays the invariant); the audio
-blocks/s invariant is (R18). rn_ab1: still queued on `<build-host>` (MERGE's A/A holds the lock); when it lands it
-gets a time-term fit (it is ABAB) and the pre-merge label. Porting: `research/spu-slots` *is* on the merged
+blocks/s invariant is (R18). **rn_ab1 landed** (engine-optimal.md §10.6, labelled pre-merge, time-term fits):
+the host was CPU-bound below the cap on all 16 threads (~49 fps), and there the **slots gave +3.9 fps
+(se 0.74, t 5.2)**, process CPU -21 %; the unhardened audio xfloat cut the audio thread by only 19 % (st021)
+and changed fps by -0.1 (n.s.); A/A at the start 49.9/48.9. On 2 threads the game stopped flipping after
+three segments (not analysed; it never happened in the four local runs). Porting: `research/spu-slots` *is* on the merged
 tree (the branch is based on main = the merged engine) and compiles there (x86 clang and NDK clang, syntax
 check); it is not built or measured on the merged tree: that needs a full lift build (no NDK lift compiles
 on `<build-host>` now, none locally) or MERGE's objects, which belong to another workspace.
@@ -743,8 +746,8 @@ from "borderline" to "unlikely to borderline; decided by the X6 slots measuremen
 now a range (pool 142 if only the PC-starved effect applies, 33 if the X6 excess vanishes), the audio is a
 real-time load (R18: 1.05-1.3 A78-s/s with approximate floats, 1.8-2.3 exact), the clock correction and the
 main-thread ceiling are folded into the bounds, and C runs from the measured 4150 to 5000. **Measured
-package: ~12-32 fps on all cores, ~8-27 with one A78 kept for RSX** (your 18-34 / 14-26 did not yet include
-the audio's real-time load). The wording is now "unlikely" (all cores) and "no-go" (renderer core kept). I
+package: ~10-32 fps on all cores, ~5-29 with one A78 kept for RSX** (your 18-34 / 14-26 did not yet include
+the audio's real-time load; the approximate-float saving is 19-55 % depending on the scene, §10.6). The wording is now "unlikely" (all cores) and "no-go" (renderer core kept). I
 did not keep a central value: the PC cannot narrow the slots step. Point 5 (the FIFO walker counted
 although a renderer core is reserved) stays in as the conservative choice.
 
