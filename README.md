@@ -143,6 +143,24 @@ Useful switches: `PS3RECOMP_SPU_TASK_POOL=1`, `PS3_RSX_NULL_NODRAW=1`, `PS3_VERB
 `PAD_SCRIPT="<sec>:<mask>,..."` (Circle 0x2000 confirms, START 0x0008). Never set `SPU_FLOAT_RZ=1`:
 the game stalls before battle.
 
+## Keys
+
+No PS3 keys are in this repository, in any commit. The EDAT/SDAT code (`engine/libs/filesystem/edat.c`,
+`engine/runtime/ppu/sdata_decrypt.h`) and two tools (`engine/tools/extract_jobmods.py`,
+`engine/tools/pkg_extract.py`) read the platform keys from a local file that git ignores:
+
+1. C: copy `engine/keys/ps3_keys.template.h` to `engine/keys/ps3_keys.local.h` and fill in the keys. The
+   template lists every name, its format (16 bytes) and what it is for; `engine/keys/ps3_keys.h` includes
+   the local file with `__has_include`.
+2. Python: `engine/tools/ps3_keys.py` reads `engine/keys/ps3_keys.local.json` (format:
+   `ps3_keys.template.json`), else the `.h` above; `PS3_KEYS_FILE=<path>` points it at either file elsewhere.
+
+Without the file everything still builds and runs, but nothing is decrypted: the runtime logs
+`[edat] EDAT/SDAT decryption disabled` once and opens such files as they are (the game then cannot read
+its DLC `.edat` files), `extract_jobmods.py` skips encrypted SDATA, `pkg_extract.py` opens only debug
+packages, and the EDAT unit test skips. The file is not in a clone or a `git archive`: copy it to a build
+host along with the sources. `engine/keys/*.local.*` is in `.gitignore`; never commit it.
+
 ## Legal
 
 - `engine/` is ps3recomp, MIT (`engine/LICENSE`); our changes are under the same licence.
@@ -151,11 +169,9 @@ the game stalls before battle.
   offsets, behaviour) and as an emulator for comparison.
 - This repository contains no game code or data and nothing derived from the game or from Sony firmware:
   no EBOOT, no lifted PPU/SPU code, no extracted SPU images, no flash plug-in lifts, no function or
-  import lists of the EBOOT, no `.rap` files, and no keys of our own. `.gitignore` blocks them; keep it that way.
-- **Exception: upstream's NPDRM keys.** ps3recomp itself (upstream e85647a) ships public NPDRM/EDAT/SDAT
-  constants in `engine/libs/filesystem/edat.c` (`EDAT_KEY_0/1`, `NP_OMAC_KEY_2`, `SDAT_KEY`, the
-  `KLIC_CANDIDATES`), `engine/runtime/ppu/sdata_decrypt.h` and `engine/tools/extract_jobmods.py`. The user
-  decided (2026-12-01) to keep them exactly as upstream has them; nothing here adds, moves or changes key
-  material (the klicensee table our changes enlarged is filled at runtime from what the game passes in).
-  Because of them, **this repository is local-only and must not be published as is.**
+  import lists of the EBOOT, no `.rap` files, and no keys. `.gitignore` blocks them; keep it that way.
+- **No keys.** Upstream ps3recomp (e85647a) ships NPDRM/EDAT/SDAT and PKG key constants in
+  `engine/libs/filesystem/edat.c`, `engine/runtime/ppu/sdata_decrypt.h`, `engine/tools/extract_jobmods.py`
+  and `engine/tools/pkg_extract.py`. This repository does not carry them: they are zero bytes in every
+  commit of its history, and the code reads them from the local key file (see [Keys](#keys)).
 - You need your own copy of the game and the firmware to build anything that runs.
