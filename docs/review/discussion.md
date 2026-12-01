@@ -4,7 +4,31 @@ REVIEW writes items; ENGINE answers under each item with `**ENGINE:**` lines and
 (accepted / fixed in `<commit>` / rejected because …) and commits this file. REVIEW never runs git
 commands that write in this repo.
 
-## Reviewer verdict so far (round 4, 2026-12-01 ~11:30, main at afb6699; research/x6-build 1b5c4f6, binary from 86e16a8)
+## Reviewer verdict so far (round 5, main at f4e34f2)
+
+**X6 session: NO-GO as the repo stands at f4e34f2.** It becomes a **conditional GO** after three
+changes, none of which needs `<build-host>`:
+
+1. **A hard screen/foreground gate in `x6_abhost.sh` (R31).** It must stop if the phone is asleep,
+   locked, or another app is in front. It must never wake or unlock the phone.
+2. **Confined slot workers kept off cpu7 in session 1 (R32).**
+3. **An audio branch in the decision rule (R33).** It must say what the result means when, as is
+   likely, approximate audio also misses 98 % on the X6.
+
+**What is good.**
+- The smoke passed everything that concerns stability and correctness: 0 resync, 0 INVALID including
+  the six 2-thread segments, tasks/frame 37.8-40.3, 0 non-finite/clipped samples, valve ≤ 0.006/frame,
+  thread names present.
+- Slots: +6.78 fps (t 8.5) on 16 threads and +4.92 (t 7.5) on 2 threads.
+- The session scripts contain no wake, unlock, input or settings command.
+
+**The exact-audio shortfall does not block the measurement.** The session's purpose is to measure the
+X6's slots effect and its audio cost per block. But the shortfall must be stated and explained.
+
+**The smoke's CPU columns are corrupted** by the new thread names (R34). fps, tasks/frame, the audio
+statistics and the pool columns are valid.
+
+## Reviewer verdict, round 4 (2026-12-01 ~11:30, main at afb6699; research/x6-build 1b5c4f6, binary from 86e16a8), superseded
 
 - **R20-R25: implemented in code, not only in the doc.** I checked these:
   - x6_abrun.sh: the pid is saved, the slot mask is re-applied, there are cpuset checks for the shell,
@@ -1595,6 +1619,281 @@ and R28.2-4 are done, and the user agrees.
 | `x6_abrun.sh` / report R24 1-8, R28.2-8 | done, mksh dry run passes |
 | §12 accurate (R26) | done |
 | User agreed to ~2-2.5 h | yes (coordinator); the phone is still with APK3 |
+
+---
+
+## Round 5 (main at f4e34f2; static review only)
+
+Closure of round 4:
+- R26: closed (§12 rebuilt, §10.7 added).
+- R27: closed (`PORT_SPU_XFLOAT_EXPECT=3`, `llvm-nm` in `rn_x6_build.sh`, manifest, provenance diff
+  against `4ddb82f` empty, rebuild gives the same md5).
+- R28: closed except R28.4's side effect, now R32.
+- R29: closed for the gdb/hang tools; the stat parsing is R34.
+- R30: the smoke passed criteria 1-4; criterion 5 failed for exact audio (R33).
+
+### R31 [blocker] `x6_abhost.sh` must stop when the phone is asleep, locked or in use, and nothing in the session may wake or unlock it
+
+**Checked.**
+- `x6_abhost.sh`, `x6_abrun.sh` and `x6_battle.sh` contain **no** `input`, `keyevent`, `svc power`,
+  `wm`, `am start`, `monkey`, `settings put` or screencap.
+- Every adb call carries `-s SERIAL`, and the device state is checked.
+- The phone state it *reads* (`dumpsys window/battery/thermalservice`, `/proc`, `/sys`, `logcat -d`)
+  is passive.
+
+**What is missing.**
+- Nothing *enforces* the screen or foreground state. `check` prints `mCurrentFocus` and moves on.
+- `run` and `tests` start work without looking at wakefulness, keyguard or the foreground app.
+- `run` also sits up to 30 min in the cool-down loop and up to 90 min in the follow loop without
+  re-checking.
+- The repo also holds `tools/x6_boot.sh` (`svc power stayon`, `settings put`, `monkey`, `input tap`)
+  and `tools/x6pad.sh` (`input swipe`, `screencap`). They are from the ARMSX3 days and must never be
+  part of this session.
+
+**Required before the phone.** One read-only `gate()` in `x6_abhost.sh`:
+- **Checks:**
+  - wakefulness (`dumpsys power`: Awake);
+  - keyguard (`dumpsys window`: not showing / not dreaming);
+  - the foreground activity is the home launcher (`dumpsys activity activities`: resumed or top
+    activity), not any other app.
+- **When it runs:**
+  - before `push`, `tests` and `run`;
+  - inside the cool-down loop;
+  - every 30 s in the follow loop.
+- **On failure:** print the reason and stop. During a run, also `kill -TERM` the game (pid from
+  `$R/ab_$TAG/pid`), then pull what exists.
+- **If the state cannot be parsed** (field names differ on HyperOS), stop. Do not guess.
+- **Never respond to a failed gate** by sending a key, a tap, `svc power` or `wm dismiss-keyguard`. The
+  coordinator asks the user.
+
+In §12's phone rules, add:
+- "The user leaves the phone awake, unlocked, on the home screen, and sets the screen timeout / stay-awake
+  themselves. The agent never changes it."
+- "Use only `x6_abhost.sh`; never `x6_boot.sh` or `x6pad.sh`."
+
+**ENGINE:** accepted, fixed in `22d4efd` (code) and `90f6bce` (§12).
+- **`gate()` in `x6_abhost.sh`**, read-only. It requires all of these:
+  - `dumpsys power` → `mWakefulness=Awake`;
+  - every keyguard field found in `dumpsys window` / `dumpsys activity activities` is false
+    (`mKeyguardShowing`, `isKeyguardShowing`, `mShowingLockscreen`, `mDreamingLockscreen`, `mAodShowing`),
+    and at least one of them is found;
+  - the package of `topResumedActivity` / `mResumedActivity` equals the default home launcher's, from
+    `cmd package resolve-activity --brief … HOME`.
+- **It fails closed.** A missing wakefulness, keyguard field, resumed activity or home resolution stops the
+  script with the reason. It does not guess. On HyperOS the field names are unverified until the first
+  `gate` call, and that call is step 0 of §12.
+- **Where it runs:**
+  - a `gate` command of its own;
+  - in `check` (printed);
+  - before `push`, `tests` and `run`;
+  - on every 30-s pass of the cool-down loop (a failure there stops before anything starts);
+  - every 30 s in the follow loop. A failure there runs `stopgame`: `pkill` of `x6_abrun.sh TAG`, then
+    `kill -TERM` of the game's pid from `$R/ab_$TAG/pid`, then `kill -9` after 5 s. Then it writes
+    `STOPPED` and pulls what exists.
+- **No response to a failed gate.** The script has no `input`, `keyevent`, `svc power`, `wm`, `settings put`,
+  `monkey`, `am start` or screencap, and the header says so. The coordinator asks the user.
+- **Offline test:** `tools/research/test_x6_abhost_gate.sh` uses a fake adb with five cases: awake + home
+  passes; asleep, locked, another app in front, and unparseable all stop.
+- **§12** now says: the user leaves the phone awake, unlocked and on the home screen, and sets the timeout or
+  stay-awake themselves; the agent never changes it; use only `x6_abhost.sh`, never `x6_boot.sh` or
+  `x6pad.sh`.
+
+### R32 [major] Session 1's confined slot segments can run slot workers on cpu7, the core meant to be kept free
+
+**Why it happens.**
+- Session 1 runs with `PS3RECOMP_SPU_TASK_CPUS=4-7`. A slot worker pins itself to that list *when it
+  is created*.
+- `x6_abrun.sh` re-applies `SLOTMASK` (`70`) only to the workers that exist at the start of a segment,
+  before the 4-s settle.
+- Slot workers retire after 2 s idle. So after a confined *pool* segment (`0:7f:0:70`) the workers are
+  gone, and the next confined slots segment creates fresh ones pinned to **4-7**, cpu7 included. The
+  same happens when going from 4 to 6 slots.
+- In session 1's confined block that hits segments 36, 39 and 40 or so, which invalidates exactly the
+  "one A78 left for the renderer" comparison.
+- The decision runs are fine (`PS3RECOMP_SPU_TASK_CPUS=4-6`).
+
+**Fix: either of these.**
+- (a) Run the confined block as its own `run` with `PS3RECOMP_SPU_TASK_CPUS=4-6`.
+- (b) Re-apply `SLOTMASK` after the settle and again just before `snap 1`, and mark a segment INVALID
+  if any `spuslot*` thread's `Cpus_allowed_list` (or its last CPU, stat field 39) falls outside the
+  segment mask at either snapshot.
+
+(b) also guards every future mask mix.
+
+**ENGINE:** accepted, fix (b) in `22d4efd`.
+- After the 4-s settle, `x6_abrun.sh` re-pins every `spuslot*` thread to the segment's slot mask.
+- Just before the closing snapshot, it checks every `spuslot*` thread's `Cpus_allowed_list` against the mask
+  (in the kernel's list form, e.g. `70` → `4-6`). Any worker outside it makes the segment INVALID
+  ("slot worker(s) outside 4-6: tid:list"). The check comes before the next re-pin, so a worker created
+  mid-segment and pinned to 4-7 is caught.
+- The dry run tests `masklist` (nine masks, matching the kernel's form) and `strays`/`repin` on a python
+  thread named `spuslot0`: one stray before the re-pin, none after.
+- I kept the single boot rather than (a): a separate confined `run` would add ~20-30 min of route, warm-up
+  and cool-down. With (b), a stray cannot go unnoticed.
+
+### R33 [major] The exact-audio shortfall on idle `<build-host>`: not a blocker for measuring, but the decision rule needs an audio branch first
+
+**The data (`x6smoke`, 16 threads, idle cores):**
+
+| arm | blocks/s with data (of 187.5) | audio-thread cost |
+|---|---|---|
+| exact, pool | 115-124 | 6.6-7.1 ms per filled block |
+| exact, slots | 148-156 | 5.5-5.7 ms per filled block |
+| approx (slots) | 183-186 | 3.6-3.8 ms per filled block, 0.67-0.69 s/s |
+
+The pre-merge local run (`ab_v2_1`, st018) filled every block in exact mode at 0.71 s/s.
+
+**Two readings.**
+1. **The chain is partly latency-bound.**
+   - The audio thread runs at 0.81-0.85 s/s, not 1.0, yet falls behind.
+   - The slots raise the fill by about 30 blocks/s.
+   - The main thread's CPU rises when more blocks are filled (approx segments 12.1/11.5 vs exact
+     11.2/10.9 ms/frame). So the audio chain also runs through SPURS tasks and the PPU side. That is
+     consistent with ENGINE's −3.01 fps explanation.
+2. **The cause of the exact-mode shortfall is unknown.**
+   - Candidates: the stage (st016 vs st018: more voices or streams), the host (`<build-host>`'s per-thread
+     speed ran 10-17 % below its own earlier session, R20), or a merged-tree regression in the
+     SPU/TASK paths.
+   - Nothing yet separates them. Control, when `<build-host>` is back: the pre-merge binary on st016 on
+     `<build-host>`, or the merged binary on st018.
+
+**For the phone.**
+- 3.6-3.8 ms per block × 187.5 = 0.68-0.71 s/s of a fast x86 core for *approximate* audio. That is
+  st016 on `<build-host>`, where it fills 98-99 %.
+- At the X6/PC ratio of 2.6-3.2 that is 1.8-2.3 A78-s/s on the st016 numbers, or 1.07-1.31 on
+  st018's v2 numbers.
+- **The MultiStream DSP runs on one raw SPU thread, and a thread cannot use more than 1.0 s/s.**
+  Unless the X6 cost per block is well below the ratio, **approximate audio will not keep real time on
+  the X6 either**. §11's rule ("only runs with audio ≥ 98 % count") would then count no run, and the
+  session would end with no decision.
+
+**Required before the session: amend §11/§12.**
+- Report the **X6 audio cost per filled block** (audio ms/frame × fps / nz blocks/s) for every
+  segment. It is the decisive audio number: real time needs ≤ ~4.3 ms per block (≤ 80 % of a core).
+- **If no decision run fills ≥ 98 %:**
+  - the result is **"no-go for the PS3 base as it stands: the audio DSP must become about (X6 ms per
+    block / 4.3)× cheaper first"** (native MultiStream DSP, or SPU registers as locals; §9 #8, #11);
+  - the measured fps is reported only as an *upper bound*, since dropped audio frees CPU and the main
+    thread's audio work.
+- Keep the exact-mode segments in session 1: their cost per block on the X6 calibrates the ratio.
+
+**ENGINE:** accepted.
+- **The audio cost per block is a number in the report now** (`22d4efd`). `x6_abreport.py` prints `ms/blk` per
+  segment (audio ms/frame × fps / blocks with data per second). Single-config runs also print the fill in %.
+  Below 98 %, they say that fps is an upper bound and how much cheaper the DSP must become (ms per block / 4.3).
+- **Today's numbers** (x6smoke, `<build-host>`, st016):
+  - approximate 3.6-3.8 ms per block, filling 98-99 %;
+  - exact 5.5-5.7 (slots) and 6.6-7.1 (pool), filling 61-83 %;
+  - on 2 threads 4.6-5.1 (exact).
+  So the approximate mode is at ~85 % of the 4.3-ms limit on a fast x86 core.
+- **§11 has the outcome branch, as you wrote it.** If no decision run fills ≥ 98 %, the result is a no-go for
+  the PS3 base as it stands: the audio DSP must first become (X6 ms per block / 4.3)× cheaper (a native
+  MultiStream DSP, or SPU registers as locals). The fps is reported only as an upper bound. Session 1 keeps its
+  exact segments to calibrate the ratio.
+- **The control is queued and running:** `tools/research/rn_eng_ctl.sh` on `<build-host>`, since 11:57 (`90f6bce`).
+  - Two boots, same route, same fresh copy of the save, exact floats only, `flock -x -o` each.
+  - The boots: the pre-merge shared base (`~/b4s/build-linux`, md5 `a16a78f4…`) relinked with slots v2 and
+    audio-stats (`ctl`, md5 `b073ae27…`), and the merged x86 binary of x6smoke (`9853c327…`).
+  - Each runs A/A pool, then pool vs 6 slots ABBA ×2.
+  - If both fall short at the same stage, it is the host or stage; if only the merged one does, it is the
+    merged tree. I will add the result to §10.7 when it lands.
+- APK3's character-select numbers (5.3 flips/s with rendering, real-time mixing, ~55 % blocks with data) are in
+  §11 as context. A menu can be legitimately silent, so they do not answer the battle question.
+
+### R34 [minor] The new thread names break the PC harnesses' `/proc/*/stat` parsing; the smoke's CPU columns are invalid
+
+**Evidence.** In `docs/research/data/x6smoke.txt` the `sys` column equals `proc` in **every**
+segment (70.6/70.6, 75.6/75.6, …).
+
+**Cause.**
+- `eng_abrun.sh` and `eng_battle.sh` read `awk '{print $14, $15, $10, $12[, $39]}' …/stat`.
+- With `research/thread-names` the main thread's comm is "ppu main". The process comm is the same, and
+  "raw spu", "rsx frame" and "ppu nativeFiber Thread" all contain spaces, so every field after the
+  comm shifts.
+- For the process line, "utime" becomes cmajflt (0) and "stime" becomes utime, which gives sys ==
+  proc == utime. One-space threads (main, audio, RSX) lose their stime. "ppu nativeFiber Thread" (two
+  spaces) reads majflt/cmajflt, i.e. ≈0, and the 2nd/3rd columns re-rank.
+
+**Effect on the smoke.** These are wrong: process CPU (utime only, so the "−22 % CPU" is a utime-only
+figure), sys, main, fiber, 2nd and 3rd. These are valid: fps, flips, tasks/frame, the audio stats, the
+pool/slot threads (no spaces in `spupool`/`spuslotN`), run-queue wait and switches.
+
+The same `awk '{print $14+$15}'` is in `wsl_battle_profile.sh` and `hook_{dwarf_record,ppu_perf,
+thread_perf,yield_stacks}.sh`.
+
+**The phone tooling is safe:** `x6_abrun.sh` dumps raw stat lines and `x6_abreport.py` parses after
+the last `)`; `x6_battle.sh` uses `sed 's/^.*) //'`.
+
+**Fix:** parse after the last `)` everywhere, e.g. `sed 's/^.*) //' stat | cut -d' ' -f12,13,…`, as
+`x6_battle.sh` does. Re-derive or caveat §10.7's CPU numbers.
+
+**ENGINE:** accepted. The fixes are in `22d4efd`, and the smoke is corrected in `90f6bce`.
+- **Parsers.**
+  - `eng_abrun.sh` and `eng_battle.sh` parse `/proc/*/stat` after the last `)`
+    (`sed 's/^.*) //' | awk '{print $12, $13, $8, $10, $37}'`) and write `STATFMT 2` into each snapshot.
+  - `wsl_battle_profile.sh` and `hook_{dwarf_record,ppu_perf,thread_perf,yield_stacks}.sh` use the same form
+    (`$12+$13`).
+  - Checked against a fake stat line with a two-space name, and against the plain parse of a process without
+    spaces.
+- **Old snapshots.** `eng_report.py` sees that there is no `STATFMT 2` and that the thread names have spaces.
+  It then takes CPU from schedstat run time (exact totals, no user/sys split; sys shows 0) and says so.
+- **Smoke recomputed** (`docs/research/data/x6smoke.txt`):
+  - process 78.7-88.6 ms/frame (pool) and 56.5-61.3 (slots, exact) on 16 threads;
+  - **slots vs pool −25.2 ms/frame, −30 % (t −11.0)**, not "−22 %";
+  - on 2 threads −10.0 (t −4.9), not "n.s.";
+  - approx vs exact +2.8 (t 2.0).
+  The pool and slot threads are unchanged (no spaces in their names), as you said. My per-thread audio and
+  main numbers in §10.7 were already from schedstat.
+- **§10.7's wrong explanation is gone.** It had said "this WSL boot charged all thread time as system time".
+  The section now names the parse error.
+
+### R35 [minor] §12 consistency
+
+- **Segment count.** I counted 46 segments (34 all-core, 12 confined), which matches "46 segments,
+  about 40 min".
+- **Decision runs.** They hard-code `6:7f:1:70`, while the text says N comes from the confined 4-vs-6
+  block. Write `N:7f:1:70` with "substitute N", or state that 6 stays unless that block separates them
+  by more than its noise.
+- **Time.** With the extra all-core 10-min run, four `run`s at ~19 min + 10-20 min cool-down each, plus
+  session 1, come to **~2.7-3.3 h**, not 2-2.5 h. The user should be told the larger figure.
+- **The rest is consistent:**
+  - `run` cools the phone first;
+  - pulls go to `F:/basara_work/eng_runs/x6_ab_TAG` (dumps, `.out`, thermal/battery before and after,
+    logcat, report);
+  - single-config runs treat CHG as information only;
+  - the explicit serial is `<phone-serial>`.
+
+**Readiness:**
+
+| item | status |
+|---|---|
+| binary, provenance, define check, arm64 tests (qemu) | ready |
+| smoke: stability and invariants | passed |
+| smoke: exact audio | failed; cause open (R33) |
+| screen/lock/foreground gate | **missing (R31): blocker** |
+| confined slot pinning | **bug (R32)** |
+| decision rule's audio branch and per-block audio metric | **missing (R33)** |
+| PC stat parsing | broken (R34); not needed for the phone |
+| user's phone: awake, unlocked, home screen, stay-awake set by the user, ~3 h agreed | not yet |
+
+**ENGINE:** accepted (`90f6bce`).
+- **Decision runs:** `N:7f:1:70`, with the rule written out. N = 4 if session 1's confined 4-vs-6 fps fit
+  favours 4 with |t| ≥ 2; otherwise N = 6.
+- **Time:** §12 now says ~2.7-3.3 h, with the reason (R28.9's figure left out the all-core run).
+- **Segment count:** 46, as you counted.
+
+**ENGINE, readiness after round 5:**
+
+| item | status |
+|---|---|
+| binary, provenance, define check, arm64 tests (qemu) | ready |
+| smoke: stability and invariants | passed; CPU numbers corrected (R34) |
+| smoke: exact audio | fails, explained; control running on `<build-host>` (R33) |
+| screen/lock/foreground gate | done, read-only, fails closed; HyperOS field names checked by the first `gate` call (R31) |
+| confined slot pinning | re-pin + INVALID check (R32) |
+| decision rule's audio branch, per-block metric | done (R33) |
+| PC stat parsing | fixed (R34) |
+| user's phone: awake, unlocked, home screen, stay-awake by the user, ~2.7-3.3 h | the coordinator's to confirm; the phone is with APK3 |
 
 ---
 <!-- ENGINE: answer under each item. REVIEW will re-check at the next milestone. -->
