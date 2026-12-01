@@ -166,3 +166,41 @@ a store. Unaligned vector loads (`lvlx`/`lvrx`-style) are 16-iteration byte loop
 Cost/benefit of the codegen options is in the candidate table (§9). In short: the per-op VMX lowering and
 the eager flags are cheap lifter changes with a large local effect; registers in locals is the big one but
 needs a spill/reload discipline around every call and slow path (XenonRecomp does it as opt-in flags).
+
+## 6. How other designs handle these costs (facts only; no code taken)
+
+**RPCS3 / ARMSX3** (GPL; read for facts only; ARMSX3 is the RPCS3-derived Android build on this phone):
+- SPURS is not HLE'd per task: RPCS3 runs the SPURS kernel itself on its SPU threads, so the host runs at
+  most one thread per SPU of the SPURS instance ("Max SPURS Threads", default 6). A task that waits is
+  switched out by the SPURS kernel on its SPU, not parked on a host thread of its own.
+- Its accuracy defaults trade exactness for speed (`rpcs3/Emu/system_config.h`, master, read 2026-12-01):
+  "SPU XFloat Accuracy" = approximate; "PPU Accurate Non-Java Mode" = false; "PPU Accurate Vector NaN
+  Values" = false ("PPU Vector NaN Handling" = true); "PPU Set Saturation Bit" = false; "PPU Set FPCC Bits"
+  = false; "Use Accurate DFMA" = true; "SPU loop detection" = false; "SPU Block Size" = safe;
+  "Preferred SPU Threads" = 0. ARMSX3 reaches ~20 fps with rendering in this game on the X6 with these
+  kinds of settings (§1.1), which is a working existence proof that approximate SPU floats and non-exact
+  VMX NJ/NaN handling are acceptable for this title on this phone.
+- PPU and SPU code are JIT-compiled by LLVM per function/block with guest registers in LLVM values inside
+  a function, so the host register allocator keeps them in registers between guest calls.
+
+**XenonRecomp** (hedge-dev, MIT; static recompiler for Xbox 360 PPC64 + VMX128, the closest relative of
+ps3recomp's PPU side; README read 2026-12-01):
+- Optional "optimizations" turn CTR, XER, the reservation, CR, non-argument and non-volatile registers into
+  C locals "as they never leave the function scope", valid when the game does not violate the ABI; "the
+  local variable optimization particularly introduces the most improvements" and cut Unleashed Recompiled's
+  executable by ~20 MB. `skip_lr` drops the link register when the game does not use exceptions. The README
+  recommends enabling them only after a recompilation runs correctly.
+- Vector registers are kept with the whole 16-byte vector reversed ("instead of swapping individual 32-bit
+  elements, the recompiler chooses to reverse the entire 16-byte vector"), so VMX ops map to host SIMD ops;
+  ARM64 builds use SIMD Everywhere. It notes that VMX always flushes denormals.
+
+**What fits ps3recomp** (a static recompiler with an exact-semantics bias):
+1. A SPURS-like bounded task scheduler (prototyped, §10): the RPCS3 fact that only ~6 SPU host threads
+   exist is the model.
+2. XenonRecomp's register-as-local options map directly onto `ppu_lifter.py`'s per-function output: the
+   function already copies callee-saved GPRs into `_cs_N` locals; CR/XER/CTR as locals plus dead-flag
+   elimination are the cheapest part, non-volatile GPRs as locals the biggest.
+3. Approximate SPU xfloat (host round-to-nearest with FZ, range fix-ups only) as an opt-in mode, as
+   RPCS3's default. Note: the existing `SPU_FLOAT_RZ` FPCR mode breaks this game (memory note 2026-11-30),
+   so any approximate mode needs its own correctness run before it counts.
+4. Whole-vector-reversed VR storage + FPCR FZ/DN around VMX blocks for the PPU's VMX code.
