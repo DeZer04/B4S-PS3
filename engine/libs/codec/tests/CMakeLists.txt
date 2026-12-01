@@ -6,6 +6,17 @@ endif()
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/adec_tests.cmake")
 
+# B4S: cellDmux's PAMF demuxer on a synthetic program stream (test_dmux_pamf.c), and its null mode.
+# Its worker thread comes from the Win32 thread API, which win32_compat.c provides off Windows.
+if(UNIX)
+    find_package(Threads REQUIRED)
+    add_executable(test_dmux_pamf test_dmux_pamf.c "${PROJECT_SOURCE_DIR}/runtime/platform/win32_compat.c")
+    target_include_directories(test_dmux_pamf PRIVATE "${PROJECT_SOURCE_DIR}/include")
+    target_link_libraries(test_dmux_pamf PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+    add_test(NAME dmux_pamf COMMAND test_dmux_pamf)
+    add_test(NAME dmux_null COMMAND test_dmux_pamf null)
+endif()
+
 # The callback-only decoder, as every build without FFmpeg has it.
 add_executable(test_vdec_stub test_vdec_decode.c)
 target_include_directories(test_vdec_stub PRIVATE "${PROJECT_SOURCE_DIR}/include")

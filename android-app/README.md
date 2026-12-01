@@ -38,6 +38,21 @@ The app needs "All files access" (the launcher asks for it).
    libadrenotools hooks, bundles the Turnip from B4S-Android, and runs Gradle 9.1 offline (AGP 8.13.1).
    Output: `build/apk/b4s-ps3-<version>-android-arm64.apk` (default 0.1.1, versionCode 2).
 
+### Movies (FFmpeg, LGPL)
+
+The movies (PAMF: MPEG-2 video + ATRAC3plus) need FFmpeg's `libavcodec.so` and `libavutil.so`, built by
+`third_party/ffmpeg/fetch_and_build.sh android-arm64 <prefix>` (FFmpeg 9.1, LGPL-2.1+, two decoders; see
+`third_party/ffmpeg/README.md`). They are not linked into `libmain.so`; the engine opens them at run time.
+
+- `tools/rn_build_android.sh` turns `-DPS3RECOMP_FFMPEG_RUNTIME=ON` on when `$FFMPEG/include` exists
+  (default `$WS/ffmpeg-android`; `FFMPEG=none` leaves it off). Only `ps3recomp_runtime` recompiles.
+- `tools/build_apk.sh fetch` copies the two `.so` files from `FFMPEG_LIBS` (default
+  `F:\basara_work\ffmpeg-android\arm64-v8a`) into `lib/arm64-v8a`; `stage` puts the LGPL text and the
+  build note into `assets/licenses/ffmpeg/`.
+- `GameActivity` sets `PS3RECOMP_FFMPEG_DIR` to `nativeLibraryDir`. Without the libraries the demuxer
+  stays the null one and the movies are skipped, as in 0.1.x. `env.txt` can set `PS3_DMUX=null` to skip
+  them anyway, `PS3RECOMP_FFMPEG=0` to not load FFmpeg at all.
+
 ## Installing
 
 `adb install --no-streaming -r <apk>` (`tools/x6_app_test.sh setup` does it). On HyperOS (the Poco X6) a
@@ -60,5 +75,6 @@ MANAGE_EXTERNAL_STORAGE allow`, or the launcher's button).
 `PS3_VFS_ROOT`, `PS3_DEV_FLASH`, `PS3_HDD0_ROOT`, `PS3_HDD1_ROOT`, `PS3_TITLE=BLJM61248`,
 `GCM_PARK_GRACE_MS=5000`, `PS3RECOMP_SPU_TASK_POOL=1`, `PS3_VERBOSE=0`, `PS3RECOMP_VK_WINDOW=1`,
 `PS3RECOMP_VK_GUEST_PROGRAMS=1` (the launcher's "Game shaders" switch), `PS3RECOMP_SPIRV_CACHE` (app
-storage), `B4S_GPU_DRIVER` / `B4S_GPU_HOOK_DIR` (Turnip), `B4S_LOG_FILE`, `B4S_WORKDIR`; then `env.txt`.
+storage), `PS3RECOMP_FFMPEG_DIR` (`nativeLibraryDir`: the movies' FFmpeg), `B4S_GPU_DRIVER` /
+`B4S_GPU_HOOK_DIR` (Turnip), `B4S_LOG_FILE`, `B4S_WORKDIR`; then `env.txt`.
 All of it is set before `libmain.so` is loaded.

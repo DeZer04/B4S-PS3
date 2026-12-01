@@ -5,7 +5,11 @@
  * AC3 decodes through FFmpeg loaded at run time (PS3RECOMP_FFMPEG_RUNTIME,
  * ffmpeg_runtime.c, the loader cellVdec uses) into interleaved big-endian
  * float PCM, one 1536-sample frame per AU in the stream's own channels.
- * Every other codec, and AC3 when FFmpeg is absent or PS3RECOMP_FFMPEG=0,
+ * B4S: ATRAC3plus (ATRACX) decodes through it too, 2048 samples an AU, in the
+ * channels and word size cellAdecStartSeq's CellAdecParamAtracX asks for
+ * (Sengoku Basara 4's movies: stereo and 5.1 tracks out of cellDmux, each AU
+ * with its 8-byte ATS header).
+ * Every other codec, and AC3/ATRACX when FFmpeg is absent or PS3RECOMP_FFMPEG=0,
  * delivers silence of the codec's frame size.
  */
 
@@ -50,8 +54,13 @@
 #define ADEC_PCM_SAMPLES  1024u
 #define ADEC_PCM_BYTES    (ADEC_PCM_SAMPLES * 2u * 4u)
 #define ADEC_AC3_SAMPLES  1536u
-/* The largest block one AU produces here: an AC3 frame in 7.1. */
-#define ADEC_PCM_MAX_BYTES (ADEC_AC3_SAMPLES * 8u * 4u)
+/* B4S: ATRAC3plus (ATRACX) frames are 2048 samples. */
+#define ADEC_ATX_SAMPLES  2048u
+#define ADEC_IS_ATX(t) ((t) == CELL_ADEC_TYPE_ATRACX || \
+                        ((t) >= CELL_ADEC_TYPE_ATRACX_2CH && (t) <= CELL_ADEC_TYPE_ATRACX_8CH))
+/* The largest block one AU produces here: an ATRAC3plus frame in 7.1 as float
+ * (an AC3 frame in 7.1 is 48 KB). It is the whole 64 KB PCM window a handle has. */
+#define ADEC_PCM_MAX_BYTES (ADEC_ATX_SAMPLES * 8u * 4u)
 
 /* Guest-visible scratch, in the HLE inject window rather than from the guest's
  * own heap. Taking 8 KB out of that heap in cellAdecOpen stalled the title
@@ -65,7 +74,7 @@
 #define ADEC_SCRATCH_BASE   (VM_HLE_INJECT_BASE + 0x40000u)
 #define ADEC_SCRATCH_STRIDE 0x4000u
 #define ADEC_ITEM_EA(h)     (ADEC_SCRATCH_BASE + (u32)(h) * ADEC_SCRATCH_STRIDE)
-/* The PCM block is up to 48 KB (ADEC_PCM_MAX_BYTES), more than the 16 KB
+/* The PCM block is up to 64 KB (ADEC_PCM_MAX_BYTES), more than the 16 KB
  * stride holds, so it lives in its own 64 KB per handle at +0x80000..+0xC0000,
  * past cellVdec's pic items at +0x50000. */
 #define ADEC_PCM_EA(h)      (VM_HLE_INJECT_BASE + 0x80000u + (u32)(h) * 0x10000u)
@@ -93,6 +102,11 @@ typedef struct {
     void* ff;           /* AdecFf: the libavcodec decoder, or NULL */
     u8* au;             /* host copy of the AU being decoded */
     u32 auCap;
+    /* B4S: ATRACX output, from StartSeq's CellAdecParamAtracX */
+    u32 atxCfg;         /* ch_config_idx (used when an AU has no ATS header) */
+    u32 atxNbytes;      /* frame bytes, likewise */
+    u32 atxNchOut;      /* channels out (0: the stream's) */
+    u32 atxWord;        /* bw_pcm: 0x84 float, 0x02 16-bit, 0x03/0x04 32-bit words */
 } AdecSlot;
 
 static AdecSlot s_adec[MAX_ADEC];
@@ -116,18 +130,33 @@ static u32 adec_ac3_channels(const u8* f, u32 n)
 }
 
 /* ---------------------------------------------------------------------------
- * libavcodec back end (AC3)
+ * libavcodec back end (AC3, ATRAC3plus)
  * -----------------------------------------------------------------------*/
+
+/* B4S: ATRAC3plus, from the ATS header the PAMF demuxer leaves on each AU
+ * (0F D0, then 3 bits sample rate, 3 bits channel configuration, 10 bits
+ * frame size / 8 - 1) or from CellAdecParamAtracX. Configuration index ->
+ * channels, rate index -> Hz. */
+static const u8  k_atx_channels[8] = { 0, 1, 2, 3, 4, 6, 7, 8 };
+static const u32 k_atx_rate[8] = { 32000, 44100, 48000, 88200, 96000, 0, 0, 0 };
+
+/* Bytes a sample word takes for CellAdecParamAtracX.bw_pcm. */
+static u32 adec_atx_word_bytes(u32 bw) { return bw == 0x02u ? 2u : 4u; }
+
 #ifdef PS3RECOMP_FFMPEG_RUNTIME
 
 typedef struct AdecFf {
     const PS3FFmpeg* ff;
-    AVCodecContext* ctx;
+    u32 codecType;
+    const AVCodec* codec;
+    AVCodecContext* ctx;   /* ATRACX: opened on the first AU, again when the format changes */
     AVPacket* pkt;
     AVFrame* frame;
     u8* buf;            /* the AU plus FFmpeg's zeroed input padding */
     u32 bufCap;
-    u32* pcm;           /* big-endian float words, ADEC_PCM_MAX_BYTES */
+    u32* pcm;           /* big-endian sample words, ADEC_PCM_MAX_BYTES */
+    int atxChannels;    /* the format ctx was opened for (ATRACX) */
+    u32 atxBlock;
 } AdecFf;
 
 static void adec_ff_close(void* p)
@@ -144,24 +173,28 @@ static void adec_ff_close(void* p)
 
 static void* adec_ff_open(u32 codec_type)
 {
-    if (codec_type != CELL_ADEC_TYPE_AC3) return NULL;
+    if (codec_type != CELL_ADEC_TYPE_AC3 && !ADEC_IS_ATX(codec_type)) return NULL;
     const PS3FFmpeg* ff = ps3_ffmpeg_get();
     if (!ff) return NULL;
-    const AVCodec* codec = ff->avcodec_find_decoder(AV_CODEC_ID_AC3);
+    const int atx = ADEC_IS_ATX(codec_type);
+    const char* name = atx ? "ATRAC3plus" : "AC3";
+    const AVCodec* codec = ff->avcodec_find_decoder(atx ? AV_CODEC_ID_ATRAC3P : AV_CODEC_ID_AC3);
     if (!codec) {
-        printf("[cellAdec] libavcodec has no AC3 decoder; silence\n");
+        printf("[cellAdec] libavcodec has no %s decoder; silence\n", name);
         return NULL;
     }
     AdecFf* d = (AdecFf*)calloc(1, sizeof(*d));
     if (!d) return NULL;
     d->ff = ff;
-    d->ctx = ff->avcodec_alloc_context3(codec);
+    d->codecType = codec_type;
+    d->codec = codec;
+    d->ctx = atx ? NULL : ff->avcodec_alloc_context3(codec);
     d->pkt = ff->av_packet_alloc();
     d->frame = ff->av_frame_alloc();
     d->pcm = (u32*)malloc(ADEC_PCM_MAX_BYTES);
-    if (!d->ctx || !d->pkt || !d->frame || !d->pcm ||
-        ff->avcodec_open2(d->ctx, codec, NULL) < 0) {
-        printf("[cellAdec] could not open the libavcodec AC3 decoder; silence\n");
+    if ((!atx && !d->ctx) || !d->pkt || !d->frame || !d->pcm ||
+        (!atx && ff->avcodec_open2(d->ctx, codec, NULL) < 0)) {
+        printf("[cellAdec] could not open the libavcodec %s decoder; silence\n", name);
         adec_ff_close(d);
         return NULL;
     }
@@ -171,7 +204,31 @@ static void* adec_ff_open(u32 codec_type)
 static void adec_ff_flush(void* p)
 {
     AdecFf* d = (AdecFf*)p;
-    if (d) d->ff->avcodec_flush_buffers(d->ctx);
+    if (d && d->ctx) d->ff->avcodec_flush_buffers(d->ctx);
+}
+
+/* (Re)open the ATRAC3plus decoder for a stream format: it needs the channel
+ * count and the frame size (block_align) before it opens. */
+static int adec_atx_reopen(AdecFf* d, int channels, u32 block, u32 rate)
+{
+    const PS3FFmpeg* ff = d->ff;
+    if (d->ctx) ff->avcodec_free_context(&d->ctx);
+    d->atxChannels = 0;
+    d->ctx = ff->avcodec_alloc_context3(d->codec);
+    if (!d->ctx) return -1;
+    d->ctx->ch_layout.order = AV_CHANNEL_ORDER_UNSPEC;
+    d->ctx->ch_layout.nb_channels = channels;
+    d->ctx->block_align = (int)block;
+    d->ctx->sample_rate = (int)rate;
+    if (ff->avcodec_open2(d->ctx, d->codec, NULL) < 0) {
+        printf("[cellAdec] could not open the ATRAC3plus decoder for %d ch, %u-byte frames\n", channels, block);
+        ff->avcodec_free_context(&d->ctx);
+        return -1;
+    }
+    d->atxChannels = channels;
+    d->atxBlock = block;
+    printf("[cellAdec] ATRAC3plus through libavcodec: %d ch, %u Hz, %u-byte frames\n", channels, rate, block);
+    return 0;
 }
 
 static float adec_ff_sample(const AVFrame* f, int ch, int c, int s)
@@ -248,6 +305,117 @@ static u32 adec_ff_decode(void* p, const u8* au, u32 size, u32 dst, u32* channel
     return out;
 }
 
+/* One output sample of channel c (of n_out) from a frame of ch channels. Fewer
+ * channels out than in: 5.1 (FFmpeg's order FL FR FC LFE BL BR, the PS3's
+ * L R C LFE Ls Rs) folds down to stereo as ITU BS.775 without the LFE, scaled
+ * so a full-scale centre and surround do not clip; otherwise the first n_out. */
+static float adec_atx_mix(const AVFrame* f, int ch, int s, u32 c, u32 n_out)
+{
+    if ((int)n_out >= ch)
+        return (int)c < ch ? adec_ff_sample(f, ch, (int)c, s) : 0.0f;
+    if (n_out == 2 && ch >= 6) {
+        const float k = 0.70710678f, g = 1.0f / (1.0f + 2.0f * 0.70710678f);
+        const float side = adec_ff_sample(f, ch, c ? 5 : 4, s);
+        return (adec_ff_sample(f, ch, (int)c, s) + k * adec_ff_sample(f, ch, 2, s) + k * side) * g;
+    }
+    if (n_out == 1 && ch >= 2)
+        return 0.5f * (adec_ff_sample(f, ch, 0, s) + adec_ff_sample(f, ch, 1, s));
+    return adec_ff_sample(f, ch, (int)c, s);
+}
+
+/* B4S: decode one ATRAC3plus AU (with or without its 8-byte ATS header) into
+ * interleaved big-endian words at guest dst: n_out channels (0: the stream's),
+ * bw_pcm word size. Returns the bytes stored (0: nothing came out);
+ * *in_channels gets the stream's channel count. */
+static u32 adec_ff_decode_atx(void* p, const u8* au, u32 size, u32 dst, u32 cfg, u32 block,
+                              u32 n_out, u32 bw, u32* in_channels)
+{
+    AdecFf* d = (AdecFf*)p;
+    const PS3FFmpeg* ff = d->ff;
+    u32 rate = 48000;
+    if (size >= 8 && au[0] == 0x0F && au[1] == 0xD0) {
+        cfg = (au[2] >> 2) & 7u;
+        block = (((u32)(au[2] & 3u) << 8 | au[3]) + 1u) * 8u;
+        rate = k_atx_rate[au[2] >> 5] ? k_atx_rate[au[2] >> 5] : 48000u;
+        au += 8;
+        size -= 8;
+    }
+    const int ch = cfg < 8 ? k_atx_channels[cfg] : 0;
+    if (!ch || !block || size < block) {
+        static int _n = 0;
+        if (PS3_LOG_FIRST(_n, 4))
+            printf("[cellAdec] ATRAC3plus AU of %u bytes: no usable format (config %u, frame %u)\n",
+                   size, cfg, block);
+        return 0;
+    }
+    if ((!d->ctx || d->atxChannels != ch || d->atxBlock != block) && adec_atx_reopen(d, ch, block, rate) < 0)
+        return 0;
+    *in_channels = (u32)ch;
+    if (!n_out || n_out > 8) n_out = (u32)ch;
+
+    if (block + AV_INPUT_BUFFER_PADDING_SIZE > d->bufCap) {
+        u8* nb = (u8*)realloc(d->buf, block + AV_INPUT_BUFFER_PADDING_SIZE);
+        if (!nb) return 0;
+        d->buf = nb;
+        d->bufCap = block + AV_INPUT_BUFFER_PADDING_SIZE;
+    }
+    memcpy(d->buf, au, block);
+    memset(d->buf + block, 0, AV_INPUT_BUFFER_PADDING_SIZE);
+    d->pkt->data = d->buf;
+    d->pkt->size = (int)block;
+    int r = ff->avcodec_send_packet(d->ctx, d->pkt);
+    d->pkt->data = NULL;
+    d->pkt->size = 0;
+    if (r < 0) {
+        static int _n = 0;
+        if (PS3_LOG_FIRST(_n, 8))
+            printf("[cellAdec] ATRAC3plus AU of %u bytes did not decode (%d)\n", block, r);
+    }
+    const u32 wb = adec_atx_word_bytes(bw);
+    u8* o8 = (u8*)d->pcm;
+    u32 out = 0;
+    for (;;) {
+        AVFrame* f = d->frame;
+        if (ff->avcodec_receive_frame(d->ctx, f) < 0)
+            break;
+        const int fch = f->ch_layout.nb_channels, ns = f->nb_samples;
+        const u32 bytes = (u32)ns * n_out * wb;
+        if (fch < 1 || ns <= 0 || out + bytes > ADEC_PCM_MAX_BYTES) {
+            ff->av_frame_unref(f);
+            continue;
+        }
+        u8* w = o8 + out;
+        for (int s = 0; s < ns; s++)
+            for (u32 c = 0; c < n_out; c++) {
+                float v = adec_atx_mix(f, fch, s, c, n_out);
+                if (wb == 2) {
+                    int x = (int)(v * 32768.0f);
+                    x = x < -32768 ? -32768 : x > 32767 ? 32767 : x;
+                    *w++ = (u8)((u32)x >> 8);
+                    *w++ = (u8)x;
+                } else {
+                    u32 u;
+                    if (bw == 0x03u || bw == 0x04u) {
+                        double dv = (double)v * 2147483648.0;
+                        int32_t x = dv >= 2147483647.0 ? INT32_MAX : dv <= -2147483648.0 ? INT32_MIN : (int32_t)dv;
+                        u = (u32)x;
+                    } else {
+                        memcpy(&u, &v, 4);
+                    }
+                    *w++ = (u8)(u >> 24); *w++ = (u8)(u >> 16); *w++ = (u8)(u >> 8); *w++ = (u8)u;
+                }
+            }
+        out += bytes;
+        ff->av_frame_unref(f);
+    }
+    if (out) vm_memcpy_to(dst, d->pcm, out);
+    { static int _n = 0;
+      if (out && PS3_LOG_FIRST(_n, 1))
+          printf("[cellAdec] ATRAC3plus AU: %d ch in, %u out, %u-byte words, %u bytes of PCM\n",
+                 ch, n_out, wb, out); }
+    return out;
+}
+
 #else /* !PS3RECOMP_FFMPEG_RUNTIME */
 
 static void* adec_ff_open(u32 codec_type) { (void)codec_type; return NULL; }
@@ -255,6 +423,10 @@ static void  adec_ff_close(void* p) { (void)p; }
 static void  adec_ff_flush(void* p) { (void)p; }
 static u32   adec_ff_decode(void* p, const u8* au, u32 size, u32 dst, u32* channels)
 { (void)p; (void)au; (void)size; (void)dst; (void)channels; return 0; }
+static u32   adec_ff_decode_atx(void* p, const u8* au, u32 size, u32 dst, u32 cfg, u32 block,
+                                u32 n_out, u32 bw, u32* in_channels)
+{ (void)p; (void)au; (void)size; (void)dst; (void)cfg; (void)block; (void)n_out; (void)bw; (void)in_channels;
+  return 0; }
 
 #endif /* PS3RECOMP_FFMPEG_RUNTIME */
 
@@ -381,11 +553,24 @@ s32 cellAdecClose(CellAdecHandle handle)
 
 s32 cellAdecStartSeq(CellAdecHandle handle, void* param)
 {
-    (void)param;
     printf("[cellAdec] StartSeq(handle=%u)\n", handle);
 
     if (handle >= MAX_ADEC || !s_adec[handle].in_use)
         return (s32)CELL_ADEC_ERROR_ARG;
+
+    /* B4S: ATRACX takes a CellAdecParamAtracX (big-endian): s32 sampling_freq, ch_config_idx, nch_out,
+     * nbytes; u8 extra_config_data[4] @0x10; s32 bw_pcm @0x14; u8 downmix_flag @0x18, ATS_header_flag @0x19. */
+    AdecSlot* a = &s_adec[handle];
+    const u32 pa = GUEST_EA(param);
+    if (ADEC_IS_ATX(a->codecType) && pa) {
+        a->atxCfg    = vm_read32(pa + 0x04);
+        a->atxNchOut = vm_read32(pa + 0x08);
+        a->atxNbytes = vm_read32(pa + 0x0C);
+        a->atxWord   = vm_read32(pa + 0x14);
+        printf("[cellAdec] ATRACX param: freq=%u ch_config=%u nch_out=%u nbytes=%u bw_pcm=0x%X downmix=%u ats=%u\n",
+               vm_read32(pa + 0x00), a->atxCfg, a->atxNchOut, a->atxNbytes, a->atxWord,
+               vm_read8(pa + 0x18), vm_read8(pa + 0x19));
+    }
 
     s_adec[handle].seqStarted = 1;
     adec_ff_flush(s_adec[handle].ff);   /* a new sequence starts clean */
@@ -409,7 +594,8 @@ s32 cellAdecEndSeq(CellAdecHandle handle)
           printf("[cellAdec] EndSeq from guest lr=0x%08X tid=%llu\n",
                  g_active_ctx ? (u32)g_active_ctx->lr : 0u,
                  g_active_ctx ? (unsigned long long)g_active_ctx->thread_id : 0ull); } }
-    printf("[cellAdec] EndSeq(handle=%u)\n", handle);
+    printf("[cellAdec] EndSeq(handle=%u) after %u AUs\n", handle,
+           handle < MAX_ADEC ? s_adec[handle].auCount : 0u);
 
     if (handle >= MAX_ADEC || !s_adec[handle].in_use)
         return (s32)CELL_ADEC_ERROR_ARG;
@@ -436,13 +622,18 @@ s32 cellAdecDecodeAu(CellAdecHandle handle, const CellAdecAuInfo* auInfo)
     const u32 au_w[4] = { vm_read32(au + 0x08), vm_read32(au + 0x0C),
                           vm_read32(au + 0x10), vm_read32(au + 0x14) };
 
-    printf("[cellAdec] DecodeAu(handle=%u, addr=0x%X, size=%u)\n",
-           handle, au_addr, au_size);
+    /* B4S: a movie's audio is ~23 AUs a second: the first few, then ADEC_TRACE. */
+    { static int _n = 0, s_tr = -1;
+      if (s_tr < 0) s_tr = getenv("ADEC_TRACE") ? 1 : 0;
+      if (s_tr || _n++ < 4)
+          printf("[cellAdec] DecodeAu(handle=%u, addr=0x%X, size=%u)\n",
+                 handle, au_addr, au_size); }
 
-    /* The AC3 bytes are copied out first, too: AUDONE hands their buffer back
-     * to the title's demuxer, which may refill it at once. */
+    /* The AC3 / ATRACX bytes are copied out first, too: AUDONE hands their buffer
+     * back to the title's demuxer, which may refill it at once. */
     const u8* data = NULL;
-    if (a->codecType == CELL_ADEC_TYPE_AC3 && au_addr && au_size && au_size <= 0x10000u) {
+    if ((a->codecType == CELL_ADEC_TYPE_AC3 || ADEC_IS_ATX(a->codecType)) &&
+        au_addr && au_size && au_size <= 0x10000u) {
         if (au_size > a->auCap) {
             u8* nb = (u8*)realloc(a->au, au_size);
             if (nb) { a->au = nb; a->auCap = au_size; }
@@ -465,11 +656,23 @@ s32 cellAdecDecodeAu(CellAdecHandle handle, const CellAdecAuInfo* auInfo)
     {
         const u32 it = a->itemEa;
         u32 ch = 0;
-        u32 bytes = (a->ff && data) ? adec_ff_decode(a->ff, data, au_size, a->pcmEa, &ch) : 0;
+        const int atx = ADEC_IS_ATX(a->codecType);
+        u32 bytes = 0;
+        if (a->ff && data)
+            bytes = atx ? adec_ff_decode_atx(a->ff, data, au_size, a->pcmEa, a->atxCfg, a->atxNbytes,
+                                             a->atxNchOut, a->atxWord, &ch)
+                        : adec_ff_decode(a->ff, data, au_size, a->pcmEa, &ch);
         if (bytes == 0) {
             if (a->codecType == CELL_ADEC_TYPE_AC3) {
                 ch = adec_ac3_channels(data, data ? au_size : 0);
                 bytes = ADEC_AC3_SAMPLES * (ch ? ch : 2u) * 4u;
+            } else if (atx) {
+                /* A real frame's worth: 2048 samples in the channels asked for. */
+                u32 cfg = (data && au_size >= 8 && data[0] == 0x0F && data[1] == 0xD0) ? (data[2] >> 2) & 7u
+                                                                                       : a->atxCfg;
+                u32 n = a->atxNchOut ? a->atxNchOut : (cfg < 8 && k_atx_channels[cfg]) ? k_atx_channels[cfg] : 2u;
+                if (n > 8) n = 2;
+                bytes = ADEC_ATX_SAMPLES * n * adec_atx_word_bytes(a->atxWord);
             } else {
                 bytes = ADEC_PCM_BYTES;
             }
@@ -492,6 +695,12 @@ s32 cellAdecDecodeAu(CellAdecHandle handle, const CellAdecAuInfo* auInfo)
         const u32 bsi = ADEC_BSI_EA(handle);
         for (u32 o = 0; o < ADEC_BSI_BYTES; o += 4) vm_write32(bsi + o, 0);
         vm_write32(bsi + 0x14, bytes);
+        if (atx && data && au_size >= 8 && data[0] == 0x0F && data[1] == 0xD0) {
+            /* CellAdecAtracXInfo { be32 samplingFreq, channelConfigIndex, nbytes }. */
+            vm_write32(bsi + 0x00, k_atx_rate[data[2] >> 5]);
+            vm_write32(bsi + 0x04, (data[2] >> 2) & 7u);
+            vm_write32(bsi + 0x08, (((u32)(data[2] & 3u) << 8 | data[3]) + 1u) * 8u);
+        }
         vm_write32(it + PCMITEM_BSI_INFO,   bsi);
         /* Echo the AU back, which is what a real decoder does -- the guest
          * matches returned PCM against the AU it submitted. */
@@ -514,6 +723,14 @@ s32 cellAdecGetPcm(CellAdecHandle handle, void* outBuffer)
     { static int _n = 0; if (PS3_LOG_FIRST(_n, 6))
         printf("[cellAdec] GetPcm(handle=%u out=0x%08X)\n",
                handle, GUEST_EA(outBuffer)); }
+    /* MOVIE-DEBUG (local only) */
+    { static int _d = 0; if (getenv("B4S_NC_DUMP") && _d++ < 2) {
+        extern PPU_THREAD_LOCAL ppu_context* g_active_ctx;
+        printf("[adec-dbg] GetPcm lr=0x%08X r31=0x%08X\n", g_active_ctx ? (u32)g_active_ctx->lr : 0,
+               g_active_ctx ? (u32)g_active_ctx->gpr[31] : 0);
+        const u32 o = g_active_ctx ? (u32)g_active_ctx->gpr[31] : 0;
+        if (o) { printf("[adec-dbg] obj+0x160:"); for (u32 w = 0; w < 32; w++) printf(" %08X", vm_read32(o + 0x160 + 4 * w)); printf("\n"); }
+        printf("[adec-dbg] 15000040:"); for (u32 w = 0; w < 64; w++) printf(" %08X", vm_read32(0x15000040u + 4 * w)); printf("\n"); } }
     if (handle >= MAX_ADEC || !s_adec[handle].in_use)
         return (s32)CELL_ADEC_ERROR_ARG;
 

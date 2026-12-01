@@ -91,6 +91,9 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         final File spirv = new File(getFilesDir(), "spirv");
         mkdirs(spirv);
         setenv("PS3RECOMP_SPIRV_CACHE", spirv.getPath());
+        // The movies: FFmpeg's libavcodec/libavutil (LGPL, third_party/ffmpeg) ship in lib/arm64-v8a and are
+        // opened at run time from nativeLibraryDir. Without them the movies are skipped, as before.
+        setenv("PS3RECOMP_FFMPEG_DIR", getApplicationInfo().nativeLibraryDir);
         // The GPU driver: the bundled Turnip (or the player's) through libadrenotools, whose hooks are in
         // nativeLibraryDir; without one, the phone's own driver.
         try {

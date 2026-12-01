@@ -74,26 +74,13 @@ typedef struct CellDmuxEsResource {
     u32 memSize;
 } CellDmuxEsResource;
 
-typedef struct CellDmuxAuInfo {
-    u32 auAddr;
-    u32 auSize;
-    u64 pts;
-    u64 dts;
-    u64 userData;
-    u32 isRap;       /* random access point */
-    u32 reserved;
-} CellDmuxAuInfo;
-
-typedef struct CellDmuxAuInfoEx {
-    u32 auAddr;
-    u32 auSize;
-    u64 pts;
-    u64 dts;
-    u64 userData;
-    u32 isRap;
-    u32 reserved;
-    u32 auSpecificInfo;
-} CellDmuxAuInfoEx;
+/* B4S: the AU info structs, as the guest sees them (big-endian; nothing host-side uses a C struct for them,
+ * cellDmux.c writes the words at these offsets):
+ *   CellDmuxAuInfo   { u32 auAddr, auSize, auMaxSize; u64 userData @0x10; u32 ptsUpper, ptsLower,
+ *                      dtsUpper, dtsLower @0x18 }                                      0x28 bytes
+ *   CellDmuxAuInfoEx { u32 auAddr, auSize, reserved; bool isRap @0x0C; u64 userData @0x10;
+ *                      CellCodecTimeStamp pts @0x18, dts @0x20 }                        0x28 bytes
+ * The struct definitions that stood here (u64 pts/dts first, isRap last) matched neither. */
 
 /* B4S: the callbacks are GUEST OPDs, reached through g_ps3_guest_caller, never host function pointers:
  *   CellDmuxCb   { cbMsgFunc, cbArg }:   cbMsgFunc(handle, const CellDmuxMsg*, cbArg)

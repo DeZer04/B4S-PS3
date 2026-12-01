@@ -9,6 +9,7 @@
 #include "cellPamf.h"
 #include "../../runtime/ppu/ppu_memory.h"   /* GUEST_PTR, vm_write*: guest EA -> host pointer */
 #include <stdio.h>
+#include <stdlib.h>   /* getenv */
 #include <string.h>
 
 /* ---------------------------------------------------------------------------
@@ -470,17 +471,25 @@ s32 cellPamfReaderGetStreamInfo(CellPamfReader* reader, void* info, u32 infoSize
     case CELL_PAMF_STREAM_TYPE_AC3:
     case CELL_PAMF_STREAM_TYPE_PAMF_LPCM: {
         /* CellPamfAtrac3plusInfo / CellPamfAc3Info: be32 samplingFrequency, u8 numberOfChannels (8 bytes);
-         * CellPamfLpcmInfo adds be16 bitsPerSample @6. */
+         * CellPamfLpcmInfo adds be16 bitsPerSample @6.
+         * B4S: samplingFrequency and bitsPerSample are the SDK's CODES (CELL_PAMF_FS_48kHz = 1,
+         * CELL_PAMF_BIT_LENGTH_16 = 1 / _24 = 3), the header's own nibbles, not Hz and bits. Sengoku Basara 4's
+         * movie player compares samplingFrequency with 1 and only then takes its rate (48000), sample size
+         * and channel count; with 48000 here it kept all three 0, sized its PCM ring 0 * 0 * 4 bytes and
+         * every cellAdecGetPcm wrote 16 KB over the allocator objects that followed the tiny block. */
         if (infoSize < 8)
             return (s32)CELL_PAMF_ERROR_INVALID_ARG;
-        const u32 freq = audio_sample_rate(c[0x03]);
-        const u8 ch = c[0x02] ? c[0x02] : 2;
-        vm_write32(ea + 0, freq);
+        const u32 fs = c[0x03] & 0x0Fu;
+        u8 ch = c[0x02] ? c[0x02] : 2;
+        { const char* e = getenv("PS3_PAMF_MAX_CH");   /* MOVIE-DEBUG: report fewer channels */
+          if (e && *e && ch > (u8)atoi(e)) ch = (u8)atoi(e); }
+        vm_write32(ea + 0, fs);
         vm_write32(ea + 4, 0);
         vm_write8(ea + 4, ch);
         if (raw_type_to_sdk(desc[0]) == CELL_PAMF_STREAM_TYPE_PAMF_LPCM)
-            vm_write16(ea + 6, c[0x04] == 3 ? 24 : 16);
-        printf("[cellPamf] audio info: type 0x%02X, %u ch, %u Hz\n", desc[0], ch, freq);
+            vm_write16(ea + 6, (u16)(c[0x04] == 3 ? 3 : 1));
+        printf("[cellPamf] audio info: type 0x%02X, %u ch, %u Hz (code %u)\n", desc[0], ch,
+               audio_sample_rate(c[0x03]), fs);
         break;
     }
 
@@ -501,29 +510,31 @@ s32 cellPamfReaderGetStreamIndex(CellPamfReader* reader)
 }
 
 /* B4S: cellPamfStreamTypeToEsFilterId(type, ch, CellCodecEsFilterId*): the PES stream id a stream of this type
- * and channel is multiplexed under, as four be32 words (major, minor, supplementalInfo1, supplementalInfo2).
- * Video is 0xE0+ch; the rest are private stream 1 (0xBD) told apart by sub id: ATRAC3plus 0x00+ch, user data
- * 0x20+ch, AC3 0x30+ch, LPCM 0x40+ch. It wrote two bytes before, so the dmux saw zeros past them. */
+ * and channel is multiplexed under, as four be32 words (filterIdMajor, filterIdMinor, supplementalInfo1,
+ * supplementalInfo2), laid out as the SDK's library fills them (per RPCS3's notes): video is major 0xE0+ch,
+ * with supplementalInfo1 = 1 for AVC; the rest are private stream 1 (major 0xBD) told apart by the sub stream
+ * id in filterIdMinor: ATRAC3plus 0x00+ch, user data 0x20+ch, AC3 0x30+ch, LPCM 0x40+ch. cellDmux's EnableEs
+ * matches on these. (An earlier version put the sub id in supplementalInfo1; nothing read it then.) */
 s32 cellPamfStreamTypeToEsFilterId(u8 streamType, u8 streamIndex,
                                      void* esFilterId)
 {
     if (!esFilterId || streamIndex >= 16)
         return (s32)CELL_PAMF_ERROR_INVALID_ARG;
 
-    u32 major = 0xBD, sub;
+    u32 major = 0xBD, minor = 0, sup1 = 0;
     switch (streamType) {
-    case CELL_PAMF_STREAM_TYPE_AVC:
-    case CELL_PAMF_STREAM_TYPE_M2V:        major = 0xE0u + streamIndex; sub = 0; break;
-    case CELL_PAMF_STREAM_TYPE_ATRAC3PLUS: sub = 0x00u + streamIndex; break;
-    case CELL_PAMF_STREAM_TYPE_USER_DATA:  sub = 0x20u + streamIndex; break;
-    case CELL_PAMF_STREAM_TYPE_AC3:        sub = 0x30u + streamIndex; break;
-    case CELL_PAMF_STREAM_TYPE_PAMF_LPCM:  sub = 0x40u + streamIndex; break;
+    case CELL_PAMF_STREAM_TYPE_AVC:        major = 0xE0u + streamIndex; sup1 = 1; break;
+    case CELL_PAMF_STREAM_TYPE_M2V:        major = 0xE0u + streamIndex; break;
+    case CELL_PAMF_STREAM_TYPE_ATRAC3PLUS: minor = 0x00u + streamIndex; break;
+    case CELL_PAMF_STREAM_TYPE_USER_DATA:  minor = 0x20u + streamIndex; break;
+    case CELL_PAMF_STREAM_TYPE_AC3:        minor = 0x30u + streamIndex; break;
+    case CELL_PAMF_STREAM_TYPE_PAMF_LPCM:  minor = 0x40u + streamIndex; break;
     default: return (s32)CELL_PAMF_ERROR_INVALID_ARG;
     }
     const u32 ea = (u32)(uintptr_t)esFilterId;
     vm_write32(ea + 0x0, major);
-    vm_write32(ea + 0x4, 0);
-    vm_write32(ea + 0x8, sub);
+    vm_write32(ea + 0x4, minor);
+    vm_write32(ea + 0x8, sup1);
     vm_write32(ea + 0xC, 0);
     return CELL_OK;
 }

@@ -21,6 +21,9 @@
  *   PS3RECOMP_FFMPEG=0          never load FFmpeg (callback-only behaviour)
  *   PS3RECOMP_FFMPEG_AVCODEC=p  open libavcodec from path p instead
  *   PS3RECOMP_FFMPEG_AVUTIL=p   open libavutil from path p instead
+ *   PS3RECOMP_FFMPEG_DIR=d      open both, by their default names, from d
+ * On Android the default names carry no major (libavcodec.so, libavutil.so), as
+ * an APK's lib/<abi> needs them; the major check applies all the same.
  */
 
 #ifndef PS3RECOMP_FFMPEG_RUNTIME_H

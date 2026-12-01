@@ -6,8 +6,10 @@
 #        ~/ag/apk3/build-android-app) and libadrenotools' hook libraries, stripped there with the NDK's llvm-strip,
 #        copied to build/native/jniLibs/arm64-v8a. They must sit in nativeLibraryDir (app/build.gradle keeps
 #        useLegacyPackaging).
+#        With FFMPEG_LIBS (default /f/basara_work/ffmpeg-android/arm64-v8a) holding libavcodec.so and
+#        libavutil.so (third_party/ffmpeg/fetch_and_build.sh android-arm64), they go there too: the movies.
 # stage: the Turnip build the PS4-base app bundles (B4S-Android third_party/drivers/vauzi-710-v4.6, Mesa, MIT) to
-#        build/native/assets/gpu_driver.
+#        build/native/assets/gpu_driver; FFmpeg's licence and build note to build/native/assets/licenses/ffmpeg.
 # apk:   gradle (offline, AGP 8.13.1 / Gradle 9.1 as B4S-Android), signed with the debug key.
 # Output: build/apk/b4s-ps3-<version>-android-arm64.apk
 #
@@ -18,6 +20,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 NATIVE=$ROOT/build/native
 LIBS=$NATIVE/jniLibs/arm64-v8a
 DRIVER=/f/basara_work/B4S-Android/third_party/drivers/vauzi-710-v4.6/libvulkan_freedreno.so
+FFMPEG_LIBS=${FFMPEG_LIBS:-/f/basara_work/ffmpeg-android/arm64-v8a}
 rn() { ssh -o BatchMode=yes ${BUILD_HOST:-build-host} "$@" 2>&1 | tr -d '\0' | grep -v bogus; }
 
 fetch() {
@@ -31,6 +34,14 @@ fetch() {
         scp -q -o BatchMode=yes "${BUILD_HOST:-build-host}:apk3_libs/$f" "$LIBS/$f"
         echo "lib $f $(stat -c %s "$LIBS/$f") bytes"
     done
+    if [ -f "$FFMPEG_LIBS/libavcodec.so" ] && [ -f "$FFMPEG_LIBS/libavutil.so" ]; then
+        for f in libavcodec.so libavutil.so; do
+            cp "$FFMPEG_LIBS/$f" "$LIBS/$f"
+            echo "lib $f $(stat -c %s "$LIBS/$f") bytes (FFmpeg, LGPL)"
+        done
+    else
+        echo "no FFmpeg in $FFMPEG_LIBS: the movies are skipped"
+    fi
 }
 
 stage() {
@@ -38,6 +49,9 @@ stage() {
     mkdir -p "$NATIVE/assets/gpu_driver"
     cp "$DRIVER" "$NATIVE/assets/gpu_driver/"
     echo "bundled driver $(basename "$DRIVER") ($(( $(stat -c %s "$DRIVER") / 1024 )) KB)"
+    mkdir -p "$NATIVE/assets/licenses/ffmpeg"
+    cp "$ROOT/../third_party/ffmpeg/COPYING.LGPLv2.1" "$ROOT/../third_party/ffmpeg/README.md" \
+       "$NATIVE/assets/licenses/ffmpeg/"
 }
 
 apk() {

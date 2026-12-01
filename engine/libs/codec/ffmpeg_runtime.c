@@ -35,6 +35,13 @@ static void   ff_close(ff_lib l) { dlclose(l); }
 #elif defined(__APPLE__)
 #define FF_AVCODEC_NAME "libavcodec." FF_MAJ_C ".dylib"
 #define FF_AVUTIL_NAME  "libavutil." FF_MAJ_U ".dylib"
+#elif defined(__ANDROID__)
+/* B4S: FFmpeg built with --target-os=android names its libraries without the
+ * major (SONAME libavcodec.so), the only form an APK can carry in lib/<abi>.
+ * The app's linker namespace searches its nativeLibraryDir for a bare name;
+ * the major check below still rejects a library from another major. */
+#define FF_AVCODEC_NAME "libavcodec.so"
+#define FF_AVUTIL_NAME  "libavutil.so"
 #else
 #define FF_AVCODEC_NAME "libavcodec.so." FF_MAJ_C
 #define FF_AVUTIL_NAME  "libavutil.so." FF_MAJ_U
@@ -56,8 +63,20 @@ static int ff_load(void)
         printf("[ffmpeg] disabled by PS3RECOMP_FFMPEG=0\n");
         return -1;
     }
-    const char* util_path  = env_or("PS3RECOMP_FFMPEG_AVUTIL", FF_AVUTIL_NAME);
-    const char* codec_path = env_or("PS3RECOMP_FFMPEG_AVCODEC", FF_AVCODEC_NAME);
+    /* B4S: PS3RECOMP_FFMPEG_DIR=d opens both libraries from d by their default
+     * names: a local FFmpeg build, or an Android app's nativeLibraryDir. */
+    static char s_util[1024], s_codec[1024];
+    const char* dir = getenv("PS3RECOMP_FFMPEG_DIR");
+    const char* util_dflt = FF_AVUTIL_NAME;
+    const char* codec_dflt = FF_AVCODEC_NAME;
+    if (dir && *dir) {
+        snprintf(s_util, sizeof s_util, "%s/%s", dir, FF_AVUTIL_NAME);
+        snprintf(s_codec, sizeof s_codec, "%s/%s", dir, FF_AVCODEC_NAME);
+        util_dflt = s_util;
+        codec_dflt = s_codec;
+    }
+    const char* util_path  = env_or("PS3RECOMP_FFMPEG_AVUTIL", util_dflt);
+    const char* codec_path = env_or("PS3RECOMP_FFMPEG_AVCODEC", codec_dflt);
     /* avutil first: avcodec depends on it, and on Windows the loader finds an
      * already-loaded avutil by name. */
     ff_lib util = ff_open(util_path);

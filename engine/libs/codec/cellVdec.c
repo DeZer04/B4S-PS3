@@ -426,6 +426,10 @@ s32 cellVdecDecodeAu(CellVdecHandle handle, s32 mode, const CellVdecAuInfo* auIn
         VDEC_LOCK();
         if (v->qCount >= VDEC_BUSY_AT) {
             VDEC_UNLOCK();
+            { static unsigned s_busy;
+              if (++s_busy <= 4 || s_busy % 10000 == 0)
+                  printf("[cellVdec] DecodeAu BUSY #%u: %u pictures not taken (AUs %u)\n",
+                         s_busy, (u32)VDEC_BUSY_AT, v->auCount); }
             return (s32)CELL_VDEC_ERROR_BUSY;  /* title must take pictures */
         }
         v->auCount++;
@@ -544,6 +548,13 @@ static void vdec_write_pic_type(CellVdecHandle handle, const VdecPic* q)
         vm_write8(info + 0x05, code);
         vm_write8(info + 0x06, 1);
         vm_write8(info + 0x12, (u8)(t >= 1 && t <= 3 ? t : 0));
+        /* B4S: the rest of a progressive frame picture, at the offsets of RPCS3's CellVdecMpeg2Info:
+         * picture_structure[0] @0x14 (3 = frame), progressive_frame @0x18, display_horizontal_size /
+         * display_vertical_size @0x26/0x28 (left 0 they would describe an empty display area). */
+        vm_write8 (info + 0x14, 3);
+        vm_write8 (info + 0x18, 1);
+        vm_write16(info + 0x26, q->item.width);
+        vm_write16(info + 0x28, q->item.height);
     }
 }
 
@@ -566,6 +577,10 @@ s32 cellVdecGetPicItem(CellVdecHandle handle, const CellVdecPicItem** picItem)
         vdec_write_item(handle, &q->item);
         vdec_write_pic_type(handle, q);
         vm_write32(out, VDEC_ITEM_EA(handle));
+        { static unsigned s_n;
+          if (getenv("VDEC_PICLOG") && ++s_n <= 8)
+              printf("[cellVdec] GetPicItem #%u: auNum %u pts %lld type %d (%u queued)\n", s_n, q->item.auNum,
+                     (long long)q->item.pts, q->pictType, v->qCount); }
         VDEC_UNLOCK();
         return CELL_OK;
     }

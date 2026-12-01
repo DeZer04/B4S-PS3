@@ -44,10 +44,19 @@ extern "C" {
 /* ---------------------------------------------------------------------------
  * Codec types
  * -----------------------------------------------------------------------*/
-#define CELL_ADEC_TYPE_ATRACX          0   /* ATRAC3plus */
-#define CELL_ADEC_TYPE_LPCM            1   /* Linear PCM */
+/* B4S: the SDK's CellAdecCodecType numbers (per RPCS3's notes): LPCM_PAMF 1, AC3 2, ATRACX 3, MP3 4,
+ * ATRAC3 5, ..., ATRACX_2CH 13, ATRACX_6CH 14, ATRACX_8CH 15. ATRACX was 0 and MP3 3 here, so Sengoku Basara 4's
+ * movie decoder (codecType 3) was taken for MP3 and got 1024 samples of silence an AU instead of 2048. */
+#define CELL_ADEC_TYPE_ATRACX          3   /* ATRAC3plus */
+#define CELL_ADEC_TYPE_ATRACX_2CH      13
+#define CELL_ADEC_TYPE_ATRACX_6CH      14
+#define CELL_ADEC_TYPE_ATRACX_8CH      15
+#define CELL_ADEC_TYPE_LPCM            1   /* Linear PCM (PAMF) */
 #define CELL_ADEC_TYPE_AC3             2   /* AC3 / Dolby Digital */
-#define CELL_ADEC_TYPE_MP3             3   /* MPEG-1 Layer 3 */
+#define CELL_ADEC_TYPE_MP3             4   /* MPEG-1 Layer 3 */
+#define CELL_ADEC_TYPE_ATRAC3          5   /* ATRAC3 (the 1024-sample default below) */
+/* Upstream names, kept with their old values: nothing compares against them, and AAC's SDK number differs
+ * by profile (M2AAC 7, M4AAC 16). */
 #define CELL_ADEC_TYPE_AAC             4   /* AAC */
 #define CELL_ADEC_TYPE_CELP8           5   /* CELP 8kHz */
 

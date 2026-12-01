@@ -2993,6 +2993,16 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
               /* ...and who made it, once per thread: lr only names the last
                * direct call, which is usually the lwmutex around the real one. */
               if (s_n == 0) ppu_dump_guest_stack(ctx, "nc");
+              /* MOVIE-DEBUG (local only) */
+              if (s_n == 0 && getenv("B4S_NC_DUMP")) {
+                  const uint32_t eas[4] = { 0x014E0E34u, (uint32_t)ctx->gpr[3], (uint32_t)ctx->gpr[31], (uint32_t)ctx->gpr[30] };
+                  for (int k = 0; k < 4; k++) {
+                      if (!eas[k] || eas[k] > 0xF0000000u) continue;
+                      fprintf(stderr, "[nc-dump] %08X:", eas[k]);
+                      for (int w = 0; w < 32; w++) fprintf(stderr, " %08X", vm_read32(eas[k] + 4u * (uint32_t)w));
+                      fprintf(stderr, "\n");
+                  }
+              }
               else if (s_n == NC_PER)
                   fprintf(stderr, "[null-call] tid=%u: further null calls not shown\n",
                           (unsigned)ctx->thread_id);
@@ -4152,6 +4162,65 @@ static uint32_t ppu_cb_stack_sp(const ppu_context* active)
     return (s_hi - 0x100) & ~0xFu;
 }
 
+/* B4S: the guest TLS (r13) an HLE -> guest callback runs with.
+ *
+ * It was always PPU_TLS_TP, the MAIN thread's block, the same mistake
+ * ppu_tls_new_block describes for thread creation: whatever the callback keeps
+ * in __thread storage landed in the main thread's. MT Framework keeps its
+ * allocator context there (as Guitar Hero III does), so a callback that
+ * allocates while the main thread is inside the allocator breaks the main
+ * thread's allocations. Sengoku Basara 4's movie player made that happen many
+ * times a second once cellDmux found access units: its AU_FOUND handler runs
+ * on the demuxer's host thread, and from the first movie picture on the main
+ * thread went through a NULL allocator (the "bctr to NULL" in func_011006EC and
+ * func_00E03708) and the game shut itself down.
+ *
+ * Now a callback nested in a guest thread (cellSysutilCheckCallback, a
+ * decoder's synchronous AUDONE/PICOUT) runs with that thread's r13, as it does
+ * on lv2 when the thread itself calls back; a host thread of the runtime's own
+ * (a demuxer's worker, the frame clock, an SPU host thread) gets a TLS block of
+ * its own, taken on its first callback and handed back to a free list when the
+ * thread ends. PS3RECOMP_CB_MAIN_TLS=1 brings back the old shared block, for
+ * A/B runs. */
+static std::atomic_flag s_cb_tls_lock = ATOMIC_FLAG_INIT;
+static uint32_t s_cb_tls_free[256];   /* POD on purpose: threads may end after static destructors run */
+static uint32_t s_cb_tls_nfree;
+struct cb_tls_owner {
+    uint32_t tp = 0;
+    ~cb_tls_owner()
+    {
+        if (!tp || tp == PPU_TLS_TP) return;
+        while (s_cb_tls_lock.test_and_set(std::memory_order_acquire)) {}
+        if (s_cb_tls_nfree < 256) s_cb_tls_free[s_cb_tls_nfree++] = tp;
+        s_cb_tls_lock.clear(std::memory_order_release);
+    }
+};
+static thread_local cb_tls_owner t_cb_tls;
+
+static uint32_t ppu_cb_tls_tp(const ppu_context* active)
+{
+    static int s_main = -1;
+    if (s_main < 0) { const char* e = getenv("PS3RECOMP_CB_MAIN_TLS"); s_main = (e && *e == '1') ? 1 : 0; }
+    if (s_main) return PPU_TLS_TP;
+    if (active) return active->gpr[13] ? (uint32_t)active->gpr[13] : PPU_TLS_TP;
+    if (!t_cb_tls.tp) {
+        uint32_t tp = 0;
+        while (s_cb_tls_lock.test_and_set(std::memory_order_acquire)) {}
+        if (s_cb_tls_nfree) tp = s_cb_tls_free[--s_cb_tls_nfree];
+        s_cb_tls_lock.clear(std::memory_order_release);
+        if (tp) {                                       /* a used block: back to the image's values */
+            const uint32_t base = tp - 0x7000u;
+            if (g_tls_filesz) memcpy(vm_base + base, vm_base + g_tls_vaddr, g_tls_filesz);
+            if (g_tls_memsz > g_tls_filesz)
+                memset(vm_base + base + g_tls_filesz, 0, g_tls_memsz - g_tls_filesz);
+        } else {
+            tp = ppu_tls_new_block();
+        }
+        t_cb_tls.tp = tp ? tp : PPU_TLS_TP;
+    }
+    return t_cb_tls.tp;
+}
+
 extern "C" uint64_t ppu_guest_call(uint32_t opd_addr,
                                    uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3,
                                    uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7)
@@ -4182,7 +4251,7 @@ extern "C" uint64_t ppu_guest_call(uint32_t opd_addr,
     ctx.gpr[2]  = toc;
     ctx.gpr[3]  = a0; ctx.gpr[4] = a1; ctx.gpr[5] = a2; ctx.gpr[6] = a3;
     ctx.gpr[7]  = a4; ctx.gpr[8] = a5; ctx.gpr[9] = a6; ctx.gpr[10] = a7;
-    ctx.gpr[13] = PPU_TLS_TP;
+    ctx.gpr[13] = ppu_cb_tls_tp(g_active_ctx);   /* B4S: the caller's TLS, see ppu_cb_tls_tp */
     ctx.cia     = code;
     /* Save/restore g_active_ctx: this scratch ctx lives on the stack, so leaving
      * g_active_ctx pointing at it after we return leaves a DANGLING pointer once the
@@ -4236,7 +4305,7 @@ extern "C" int ppu_guest_call_ct_checked(uint32_t code, uint32_t toc,
     ctx.gpr[2]  = toc;
     ctx.gpr[3]  = a0; ctx.gpr[4] = a1; ctx.gpr[5] = a2; ctx.gpr[6] = a3;
     ctx.gpr[7]  = a4; ctx.gpr[8] = a5; ctx.gpr[9] = a6; ctx.gpr[10] = a7;
-    ctx.gpr[13] = PPU_TLS_TP;
+    ctx.gpr[13] = ppu_cb_tls_tp(g_active_ctx);   /* B4S: the caller's TLS, see ppu_cb_tls_tp */
     ctx.cia     = code;
     /* Save/restore g_active_ctx (see ppu_guest_call): the scratch ctx is stack-local,
      * so a dangling g_active_ctx after return corrupts the crash handler / diagnostics. */
