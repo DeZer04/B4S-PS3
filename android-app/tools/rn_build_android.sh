@@ -19,6 +19,10 @@ ENGINE=$WS/engine; [ -d $ENGINE ] || ENGINE=$WS/ps3recomp
 LIFT=${LIFT:-$WS/lift-android}; EBOOT=${EBOOT:-$WS/eboot/EBOOT.elf}
 SPUJOBS=${SPUJOBS:-$WS/spujobs}; FLASHPIC=${FLASHPIC:-$WS/flashpic}
 DEPS=${DEPS:-$HOME/b4s-android-deps}; B=${BUILD:-$WS/build-android-app}; L=$B.log
+# research/spu-xfloat: the audio SPU programs (MultiStream, flashATRAC, I3DL2) get the run-time switch for
+# approximate floats (PS3RECOMP_SPU_XFLOAT_APPROX); the configure checks that exactly XFEXPECT sources match.
+XFTUS=${XFTUS:-spu_3cf4c9b0f16120088efca79e20d2b2450259271350d86a64bed6bb135785a9ee/|flashatrac/|mstreami3dl2/}
+XFEXPECT=${XFEXPECT:-3}
 
 configure() {
     grep -q optnone $LIFT/ppu_recomp_000.cpp || { echo "$LIFT: run tools/patch_lift_optnone.py first"; exit 1; }
@@ -28,10 +32,10 @@ configure() {
       -DPS3RECOMP_DIR=$ENGINE -DRECOMP_DIR=$LIFT "-DPORT_RECOMP_OPT=-O1;-g0" -DPORT_SPU_INPUTS=$EBOOT \
       -DPS3RECOMP_SPU_EXTRA_FUNCS=spu_76bc0d5cecb487b1f45a93f4e011062ca2e4842d495793144d36941bc22446a6=0x1D718 \
       -DPORT_SPU_JOBS_DIR=$SPUJOBS -DPORT_SPU_FLASH_PIC_DIR=$FLASHPIC \
-      -DPS3RECOMP_RSX_VULKAN=ON -DPORT_ANDROID_APP=ON \
+      -DPS3RECOMP_RSX_VULKAN=ON -DPORT_ANDROID_APP=ON       "-DPORT_SPU_XFLOAT_SWITCH_TUS=$XFTUS" -DPORT_SPU_XFLOAT_EXPECT=$XFEXPECT \
       -DSDL2_DIR=$DEPS/sdl2/lib/cmake/SDL2 -Dglslang_DIR=$DEPS/glslang/lib/cmake/glslang \
       > $B-configure.log 2>&1 || { tail -30 $B-configure.log; exit 1; }
-    grep -E "SDL2|Vulkan|Lifted|SPURS|plug-ins" $B-configure.log || true
+    grep -E "SDL2|Vulkan|Lifted|SPURS|plug-ins|xfloat:" $B-configure.log || true
 }
 
 build() {

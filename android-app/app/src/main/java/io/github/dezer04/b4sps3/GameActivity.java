@@ -85,6 +85,18 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         setenv("GCM_PARK_GRACE_MS", "5000");
         setenv("PS3RECOMP_SPU_TASK_POOL", "1");
         setenv("PS3_VERBOSE", "0");
+        // The X6 test tree's switches (research/x6-build, docs/research/engine-optimal.md section 12), at the
+        // defaults that section favours: at most 6 async SPU tasks at once on reused workers pinned to the A78
+        // cores (cpu4-7; they override the pool above), and approximate floats in the audio SPU programs
+        // (MultiStream, flashATRAC, I3DL2), which cut their real-time load from ~2 to ~1.2 A78 seconds per
+        // second. env.txt switches each off: PS3RECOMP_SPU_TASK_SLOTS=0, PS3RECOMP_SPU_XFLOAT_APPROX=0.
+        setenv("PS3RECOMP_SPU_TASK_SLOTS", "6");
+        setenv("PS3RECOMP_SPU_TASK_CPUS", "4-7");
+        setenv("PS3RECOMP_SPU_XFLOAT_APPROX", "1");
+        // Audio statistics, one line a second (blocks with data, underruns) and a summary every 10 s in
+        // game.log. env.txt PS3_AUDIO_STATS= (empty) turns them off.
+        setenv("PS3_AUDIO_STATS", new File(AppFiles.logDir(), "audio_stats.log").getPath());
+        new File(AppFiles.logDir(), "audio_stats.log").delete();
         // The Vulkan RSX in SDL's window; the game's own programs translated to SPIR-V, cached in private storage.
         setenv("PS3RECOMP_VK_WINDOW", "1");
         setenv("PS3RECOMP_VK_GUEST_PROGRAMS", AppFiles.guestPrograms(this) ? "1" : "0");
@@ -130,7 +142,16 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
      */
     private void applyDisplayResolution() {
         if (mSurface == null) return;
-        final int lines = AppFiles.DISPLAY_LINES[AppFiles.displayChoice(this)];
+        int lines = AppFiles.DISPLAY_LINES[AppFiles.displayChoice(this)];
+        // env.txt B4S_DISPLAY_LINES=<n> (0: the screen's own) overrides the launcher's choice, for tests.
+        final String forced = AppFiles.readEnvFile().get("B4S_DISPLAY_LINES");
+        if (forced != null) {
+            try {
+                lines = Integer.parseInt(forced);
+            } catch (NumberFormatException e) {
+                Log.w(TAG, "B4S_DISPLAY_LINES=" + forced + " is not a number");
+            }
+        }
         final android.util.DisplayMetrics m = new android.util.DisplayMetrics();
         getWindowManager().getDefaultDisplay().getRealMetrics(m);
         final int longSide = Math.max(m.widthPixels, m.heightPixels), shortSide = Math.min(m.widthPixels, m.heightPixels);
