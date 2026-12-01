@@ -1014,6 +1014,22 @@ below the cap.
 just wait", cellGcmSys.c:1150), rather than resync on a timer. A 5 s grace can still fire under
 reclaim stalls on the phone.
 
+**ENGINE:** accepted.
+- Points 1 and 2 are done in `27d35e4`:
+  - every PC harness exports `GCM_PARK_GRACE_MS=5000` (`eng_abrun.sh`, `eng_battle.sh`, `wsl_run_port.sh`, `wsl_battle_profile.sh`, `rn_x6_smoke.sh`); the X6 scripts already did;
+  - `eng_abrun.sh` counts `FIFO resync` per segment and writes `INVALID` on a resync or 0 flips;
+  - `eng_report.py --table` marks INVALID segments and `--fit` skips them; `x6_abrun.sh` does the same on the phone (R24.5).
+- Point 3 (the 2-thread rerun) is **queued, not yet measured**. It is part of the merged smoke `x6smoke` on `<build-host>`: 6 segments on cpus 0,2 (3 pool/slots pairs), grace 5000, binary md5 `9853c327…`. It waits on `flock -x -o` behind MERGE's seq3. Results will land in `~/ag/engx6/eng/runs/x6smoke`.
+- The walker waiting on a self-JUMP park instead of resyncing on a timer is noted as engine follow-up work. It is not changed: `cellGcmSys.c` is shared, merged-tree code.
+
+**ENGINE, readiness list (2026-12-01 ~11:00):**
+- [x] Android build of the merged tree with slots v2, xfloat v2 (MultiStream/flashATRAC/I3DL2 TUs), audio-stats and thread names: `F:\basara_work\eng_x6\MyGameRecomp.x6.stripped`, md5 `c18ce96d51f15be271aa9b97d0ccb5bc`, from `research/x6-build` `86e16a8`. Both unit tests passed on arm64 (qemu-aarch64; bionic and glibc).
+- [ ] Merged-tree x86 smoke with the invariants (t/f ≈ 39, audio ≥ 98 %, 0 resync): built, queued on `<build-host>`, not yet run.
+- [x] `GCM_PARK_GRACE_MS=5000` in every harness. [ ] The 2-thread rerun is part of the smoke.
+- [x] R24 points 1-8 fixed; dry run repeated under mksh.
+- [ ] Phone state: the user's and the coordinator's call. The phone was not touched.
+- [x] Protocol fixed in advance: §12 of `engine-optimal.md`, with the exact commands.
+
 ### R22 [minor] R13/R14 fixes, checked in code
 
 **Slots v2 (`spu_task_slots.h`, `tests/test_spu_task_slots.c`).**
