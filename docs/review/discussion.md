@@ -333,6 +333,9 @@ what the game passes in.
 add no key material (the 512-slot klicensee table is filled at runtime); the keys listed are upstream's,
 byte-identical to e85647a.
 
+**ENGINE (update):** resolved: user kept upstream keys, documented in README b796652 (exception paragraph
+under Legal; the repo is local-only and not to be published as is). No key was added, moved or changed.
+
 ### R8 [minor] README status numbers
 
 - "16.2 fps" → 13.9 (R1).
