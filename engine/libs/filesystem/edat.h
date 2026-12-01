@@ -19,7 +19,11 @@
  * refused by name rather than silently mis-decrypted.
  *
  * Keys are the published NPDRM constants (the same ones RPCS3, scetool and every EDAT
- * tool carry); a license-type-3 "free" EDAT needs no per-console RAP. A type-1/2 EDAT
+ * tool carry), but this repository does not ship them: they are read at build time
+ * from engine/keys/ps3_keys.local.h, which is not tracked (see engine/keys/ps3_keys.h).
+ * Without them nothing is decrypted: edat_decrypt_file() returns -101, logged once,
+ * and edat_resolve() hands back the original path. A license-type-3 "free" EDAT
+ * needs no per-console RAP. A type-1/2 EDAT
  * is bound to a RAP we do not have, and is refused with that stated.
  */
 #ifndef PS3RECOMP_EDAT_H
@@ -35,7 +39,8 @@ extern "C" {
 /* True if the file at host_path starts with the NPD magic. Cheap: one 4-byte read. */
 int edat_is_npd(const char* host_path);
 
-/* Decrypt in_path -> out_path. 0 on success, negative on failure (reason logged). */
+/* Decrypt in_path -> out_path. 0 on success, negative on failure (reason logged);
+ * -101 when the platform keys are not set (engine/keys). */
 int edat_decrypt_file(const char* in_path, const char* out_path);
 
 /* The path the FS layer should actually open for `host_path`.
