@@ -268,8 +268,9 @@ SPU tasks per frame stayed at 38-39.4 in every segment (the work is the same).
   inflate (host zlib/libdeflate) would shorten loads, not battle frames.
 - **Scheduling/HLE overhead** is the big item and is addressed by the slots (§10.1).
 - **SPU float exactness.** The lifter emits one helper per SPU float op. The exact helpers reproduce the
-  SPU's truncation rounding and extended range: on arm64 one `fa` is ~15-20 NEON instructions and one
-  `fma` ~30 (a double-precision Fast2Sum per half), against 1 instruction for the host op. The hottest
+  SPU's truncation rounding and extended range: compiled alone for arm64 (NDK clang 19 -O2, `-mcpu=cortex-a78`)
+  `spu_fa` is 50 instructions, `spu_fm` 45, `spu_fma` 86 (a double-precision Fast2Sum per half; these counts
+  include the out-of-line fix-up call for lanes outside the fast path), against 1 instruction for the host op. The hottest
   MultiStream function (`..._spu_func_00005088`, an FFT butterfly) is 16 fa/fs + 6 fm + 6 fma/fms per
   iteration. `SPU_FLOAT_RZ` (host FPCR round-toward-zero) was the existing fast mode and breaks this game.
   `research/spu-xfloat` adds an approximate mode (host round-to-nearest, SPU zero rules only), RPCS3's
