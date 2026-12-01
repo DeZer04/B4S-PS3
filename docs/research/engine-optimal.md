@@ -108,9 +108,9 @@ process samples) [M]: the **nativeFiber (VMX) thread: VMX helpers 8.8 % vs lifte
 out-of-line VMX helpers are more than half of what is visible on that thread; main: lifted PPU 8.4 %, VMX
 helpers 2.7 %, runtime 2.9 %; the audio thread: lifted SPU 27.2 %, runtime 2.1 %. The busy non-PPU runtime
 thread (`<build-host>` tid+5, X6 tid+15) is the **GCM/RSX FIFO walker**: `gcm_rsx_process_fifo_unlocked`,
-`rsx_process_method`, **`rsx_process_vp_run`/`rsx_vp_const_word` (software vertex-program execution, which
-`PS3_RSX_NULL_NODRAW` does not need)** and memmove. With a real RSX backend this thread's cost changes
-anyway (REVIEW R10); in the CPU-only gate the vertex-program run is an artifact worth skipping under NODRAW.
+`rsx_process_method`, `rsx_process_vp_run`/`rsx_vp_const_word` (the game's per-draw uploads of
+vertex-program microcode and constants into the RSX state, which any backend needs) and memmove. So it is
+FIFO decoding, not an artifact of the null backend; a real backend adds its own work on top (REVIEW R10).
 
 ### 1.4 This PC, fresh baseline (2026-12-01, old 2026-11-26 build, st018, full 16 vCPUs) [M]
 
