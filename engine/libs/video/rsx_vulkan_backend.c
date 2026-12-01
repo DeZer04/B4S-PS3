@@ -50,6 +50,10 @@
 #endif
 #include <windows.h>
 #endif
+#ifdef __ANDROID__
+/* B4S: Android draws into the activity's ANativeWindow through VK_KHR_android_surface (see vk_window_open). */
+#define VK_USE_PLATFORM_ANDROID_KHR
+#endif
 #include <vulkan/vulkan.h>
 
 #include "rsx_vulkan_backend.h"
@@ -71,6 +75,10 @@
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_vulkan.h>
 #include <dlfcn.h>
+#endif
+#ifdef __ANDROID__
+#include <SDL2/SDL_syswm.h>
+#include <android/native_window.h>
 #endif
 #include "rsx_vk_thread.h"
 #include <stddef.h>
@@ -249,6 +257,9 @@ typedef struct vk_state {
 #else
     SDL_Window*      window;
 #endif
+#ifdef __ANDROID__
+    ANativeWindow*   anw;             /* B4S: the window `surface` was made for; replaced on each resume */
+#endif
     const char*      inst_exts[16];
     u32              inst_ext_count;
     VkSurfaceKHR     surface;
@@ -304,8 +315,23 @@ static int vk_load_library(void)
     return 0;
 }
 #else
+/* B4S: a host may supply its own Vulkan loader. The Android app loads the player's driver (Turnip) under a
+ * second copy of the system loader through libadrenotools, whose WSI works on top of it; returning NULL, or
+ * not defining this, keeps the libvulkan the system has. */
+__attribute__((weak)) PFN_vkGetInstanceProcAddr ps3recomp_vulkan_get_instance_proc_addr(void);
+
 static int vk_load_library(void)
 {
+    if (ps3recomp_vulkan_get_instance_proc_addr &&
+        (pvkGetInstanceProcAddr = ps3recomp_vulkan_get_instance_proc_addr()) != NULL) {
+        VK_LOG("Vulkan loader supplied by the host\n");
+#define LOAD_G(name) \
+        if (!(p##name = (PFN_##name)pvkGetInstanceProcAddr(VK_NULL_HANDLE, #name))) \
+            { VK_LOG("missing global function " #name "\n"); return -1; }
+        VK_GLOBAL_FNS(LOAD_G)
+#undef LOAD_G
+        return 0;
+    }
     static const char* names[] = { "libvulkan.so.1", "libvulkan.so" };
     for (size_t i = 0; i < sizeof names / sizeof names[0] && !s_vk.lib; i++)
         s_vk.lib = dlopen(names[i], RTLD_NOW | RTLD_LOCAL);
@@ -1928,6 +1954,102 @@ static void vk_window_drawable_size(int* w, int* h)
 static int vk_window_minimized(void) { return IsIconic(s_vk.window) != 0; }
 
 static const char* vk_window_error(void) { return "vkCreateWin32SurfaceKHR failed"; }
+#elif defined(__ANDROID__)
+/* B4S: Android. SDL2 owns the activity's surface; the Vulkan surface is made from its ANativeWindow with
+ * vkCreateAndroidSurfaceKHR through this backend's own loader. (SDL_Vulkan_* would load the system libvulkan
+ * beside the player's driver.) The activity gets a new ANativeWindow each time it comes back from the
+ * background, so vk_swapchain_lost remakes the surface then (vk_android_surface_changed). */
+static ANativeWindow* vk_android_window(void)
+{
+    SDL_SysWMinfo info;
+    SDL_VERSION(&info.version);
+    if (!s_vk.window || !SDL_GetWindowWMInfo(s_vk.window, &info) || info.subsystem != SDL_SYSWM_ANDROID)
+        return NULL;
+    return info.info.android.window;
+}
+
+static void vk_window_open(const char* title)
+{
+    if (!vk_env_on("PS3RECOMP_VK_WINDOW")) return;
+    if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) {
+        VK_LOG("window disabled, continuing headless: SDL video init failed: %s\n", SDL_GetError());
+        return;
+    }
+    /* No SDL_WINDOW_VULKAN: SDL would load the system libvulkan for a surface it never makes. And no OpenGL
+     * either: on Android SDL2 makes every window without a graphics flag an OpenGL one, with an EGL surface
+     * on the ANativeWindow, which vkCreateAndroidSurfaceKHR then refuses (NATIVE_WINDOW_IN_USE). With an
+     * "external" context SDL creates no EGL surface, nor one again after a resume. */
+    SDL_SetHint(SDL_HINT_VIDEO_EXTERNAL_CONTEXT, "1");
+    s_vk.window = SDL_CreateWindow(title && title[0] ? title : "ps3recomp", 0, 0,
+                                   (int)s_vk.width, (int)s_vk.height, SDL_WINDOW_SHOWN | SDL_WINDOW_FULLSCREEN);
+    s_vk.windowed = 1;
+    if (!s_vk.window) {
+        char why[256];
+        snprintf(why, sizeof why, "SDL_CreateWindow failed: %s", SDL_GetError());
+        vk_window_drop(why);
+        return;
+    }
+    s_vk.inst_exts[0] = VK_KHR_SURFACE_EXTENSION_NAME;
+    s_vk.inst_exts[1] = VK_KHR_ANDROID_SURFACE_EXTENSION_NAME;
+    s_vk.inst_ext_count = 2;
+    s_vk.hold_seconds = 0.0;
+    VK_LOG("window: Android, %u surface extension(s)\n", s_vk.inst_ext_count);
+}
+
+static int vk_create_window_surface(void)
+{
+    PFN_vkCreateAndroidSurfaceKHR create = (PFN_vkCreateAndroidSurfaceKHR)
+        pvkGetInstanceProcAddr(s_vk.instance, "vkCreateAndroidSurfaceKHR");
+    ANativeWindow* anw = vk_android_window();
+    /* The reason goes to SDL's error, which vk_window_error reports. */
+    if (!create) { SDL_SetError("the driver has no vkCreateAndroidSurfaceKHR"); return -1; }
+    if (!anw) { SDL_SetError("SDL has no ANativeWindow for the window (%s)", SDL_GetError()); return -1; }
+    VkAndroidSurfaceCreateInfoKHR info = { .sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR,
+                                           .window = anw };
+    const VkResult r = create(s_vk.instance, &info, NULL, &s_vk.surface);
+    if (r != VK_SUCCESS) {
+        s_vk.surface = VK_NULL_HANDLE;
+        SDL_SetError("vkCreateAndroidSurfaceKHR failed (VkResult %d)", (int)r);
+        return -1;
+    }
+    s_vk.anw = anw;
+    VK_LOG("Android surface %dx%d\n", ANativeWindow_getWidth(anw), ANativeWindow_getHeight(anw));
+    return 0;
+}
+
+static void vk_window_drawable_size(int* w, int* h)
+{
+    ANativeWindow* anw = vk_android_window();
+    *w = anw ? ANativeWindow_getWidth(anw) : 0;
+    *h = anw ? ANativeWindow_getHeight(anw) : 0;
+}
+
+/* In the background there is no ANativeWindow (SDL reports the window minimized, or hands back none). */
+static int vk_window_minimized(void)
+{
+    return (SDL_GetWindowFlags(s_vk.window) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN)) != 0 ||
+           !vk_android_window();
+}
+
+static const char* vk_window_error(void) { return SDL_GetError(); }
+
+/* The activity came back with a new ANativeWindow: the old surface and its swapchain belong to the one that
+ * was destroyed. Remake the surface; vk_swapchain_lost then makes a swapchain for it. 0, or -1 on failure. */
+static int vk_android_surface_changed(void)
+{
+    ANativeWindow* anw = vk_android_window();
+    if (!anw || anw == s_vk.anw) return 0;
+    vk_device_idle();
+    if (s_vk.swapchain) { pvkDestroySwapchainKHR(s_vk.device, s_vk.swapchain, NULL); s_vk.swapchain = VK_NULL_HANDLE; }
+    if (s_vk.surface)   { pvkDestroySurfaceKHR(s_vk.instance, s_vk.surface, NULL); s_vk.surface = VK_NULL_HANDLE; }
+    s_vk.anw = NULL;
+    if (vk_create_window_surface() != 0) return -1;
+    VkBool32 ok = VK_FALSE;
+    pvkGetPhysicalDeviceSurfaceSupportKHR(s_vk.phys, s_vk.queue_family, s_vk.surface, &ok);
+    VK_LOG("new Android surface (%dx%d)%s\n", ANativeWindow_getWidth(anw), ANativeWindow_getHeight(anw),
+           ok ? "" : " -- the queue cannot present to it");
+    return ok ? 0 : -1;
+}
 #else
 static void vk_window_open(const char* title)
 {
@@ -2044,6 +2166,12 @@ static int vk_create_swapchain(void)
     for (size_t k = 0; k < 4; k++)
         if (caps.supportedCompositeAlpha & alphas[k]) { alpha = alphas[k]; break; }
 
+    /* B4S: identity where the surface takes it. On a phone held in landscape the current transform is a 90 or 270
+     * degree rotation, and naming it says the frame is already drawn rotated, which the blit never does: the
+     * compositor rotates an identity image instead (as the PS4-base app's swapchain does on the same phone). */
+    const VkSurfaceTransformFlagBitsKHR transform =
+        (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
+                                                                          : caps.currentTransform;
     VkSwapchainKHR old = s_vk.swapchain;
     VkSwapchainCreateInfoKHR sci = {
         .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
@@ -2052,7 +2180,7 @@ static int vk_create_swapchain(void)
         .imageExtent = ext, .imageArrayLayers = 1,
         .imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT,
         .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE,
-        .preTransform = caps.currentTransform, .compositeAlpha = alpha,
+        .preTransform = transform, .compositeAlpha = alpha,
         .presentMode = VK_PRESENT_MODE_FIFO_KHR,   /* the one mode every driver has */
         .clipped = VK_TRUE, .oldSwapchain = old,
     };
@@ -2090,6 +2218,14 @@ static int vk_create_swapchain(void)
 static int s_vk_resized;
 #endif
 
+/* B4S: a present or acquire that found the swapchain unusable. On Android the surface itself is lost when the
+ * activity's window is replaced, and vk_swapchain_lost remakes it; elsewhere only OUT_OF_DATE is recoverable. */
+#ifdef __ANDROID__
+#define VK_SURFACE_GONE(r) ((r) == VK_ERROR_OUT_OF_DATE_KHR || (r) == VK_ERROR_SURFACE_LOST_KHR)
+#else
+#define VK_SURFACE_GONE(r) ((r) == VK_ERROR_OUT_OF_DATE_KHR)
+#endif
+
 /* Minimized, or no drawable area: nothing can be presented, and a swapchain cannot be created for it. */
 static int vk_window_hidden(void)
 {
@@ -2102,6 +2238,9 @@ static int vk_window_hidden(void)
 static void vk_swapchain_lost(void)
 {
     if (vk_window_hidden()) { s_vk_resized = 1; return; }   /* recreated once it is shown again */
+#ifdef __ANDROID__
+    if (vk_android_surface_changed() != 0) { vk_window_drop("the new Android surface could not be used"); return; }
+#endif
     vk_device_idle();
     const int r = vk_create_swapchain();
     s_vk_resized = r > 0;     /* the surface is 0x0 before SDL reports the window minimized */
@@ -2179,7 +2318,7 @@ static void vk_present_window(void)
     u32 idx = 0;
     VkResult r = pvkAcquireNextImageKHR(s_vk.device, s_vk.swapchain, UINT64_MAX,
                                         s_vk.sem_acquire, VK_NULL_HANDLE, &idx);
-    if (r == VK_ERROR_OUT_OF_DATE_KHR) { vk_swapchain_lost(); return; }
+    if (VK_SURFACE_GONE(r)) { vk_swapchain_lost(); return; }
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
         VK_LOG("vkAcquireNextImageKHR failed (VkResult %d)\n", (int)r); return;
     }
@@ -2216,7 +2355,7 @@ static void vk_present_window(void)
     r = vk_queue_present(&pi);
     if (s_vk.fps_on && (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR))
         metal_frame_rate_presented(&s_vk.fps, vk_now_seconds());
-    if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) vk_swapchain_lost();
+    if (VK_SURFACE_GONE(r) || r == VK_SUBOPTIMAL_KHR) vk_swapchain_lost();
     else if (r != VK_SUCCESS) VK_LOG("vkQueuePresentKHR failed (VkResult %d)\n", (int)r);
 }
 
@@ -2239,8 +2378,16 @@ static void vk_fps_report(int final)
 
 static void vk_dump_ppm(const unsigned char* rgba)
 {
-    FILE* f = fopen(s_vk.dump_path, "wb");
-    if (!f) { VK_LOG("cannot open %s for the frame dump\n", s_vk.dump_path); return; }
+    /* B4S: a path with a printf conversion ("dump_%06u.ppm") keeps every dumped frame, numbered by
+     * present; otherwise each dump overwrites the last, as before. */
+    char numbered[1024];
+    const char* path = s_vk.dump_path;
+    if (strchr(path, '%')) {
+        snprintf(numbered, sizeof numbered, path, (unsigned)s_vk.presented);
+        path = numbered;
+    }
+    FILE* f = fopen(path, "wb");
+    if (!f) { VK_LOG("cannot open %s for the frame dump\n", path); return; }
     fprintf(f, "P6\n%u %u\n255\n", s_vk.width, s_vk.height);
     for (size_t i = 0; i < (size_t)s_vk.width * s_vk.height; i++)
         fwrite(rgba + i * 4, 1, 3, f);
@@ -2364,7 +2511,7 @@ static void vk_present_direct_end(VkCommandBuffer cb)
         VkResult r = acquire ? pvkAcquireNextImageKHR(s_vk.device, s_vk.swapchain, UINT64_MAX,
                                                       acquire, VK_NULL_HANDLE, &idx)
                              : VK_ERROR_INITIALIZATION_FAILED;
-        if (r == VK_ERROR_OUT_OF_DATE_KHR) { vk_swapchain_lost(); window = 0; }
+        if (VK_SURFACE_GONE(r)) { vk_swapchain_lost(); window = 0; }
         else if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
             VK_LOG("vkAcquireNextImageKHR failed (VkResult %d)\n", (int)r); window = 0;
         }
@@ -2399,7 +2546,7 @@ static void vk_present_direct_end(VkCommandBuffer cb)
             .swapchainCount = 1, .pSwapchains = &s_vk.swapchain, .pImageIndices = &idx,
         };
         VkResult r = vk_queue_present(&pi);
-        if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) vk_swapchain_lost();
+        if (VK_SURFACE_GONE(r) || r == VK_SUBOPTIMAL_KHR) vk_swapchain_lost();
         else if (r != VK_SUCCESS) VK_LOG("vkQueuePresentKHR failed (VkResult %d)\n", (int)r);
     }
 }
@@ -3064,7 +3211,7 @@ static int vk_pt_show(void* user, uint32_t slot, rsx_present_show_timing* timing
                 continue;
             break;
         }
-        if (r == VK_ERROR_OUT_OF_DATE_KHR) { vk_swapchain_lost(); window = 0; }
+        if (VK_SURFACE_GONE(r)) { vk_swapchain_lost(); window = 0; }
         else if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
             if (r != VK_TIMEOUT && r != VK_NOT_READY)
                 VK_LOG("present thread: vkAcquireNextImageKHR failed (VkResult %d)\n", (int)r);
@@ -3115,7 +3262,7 @@ static int vk_pt_show(void* user, uint32_t slot, rsx_present_show_timing* timing
             .swapchainCount = 1, .pSwapchains = &s_vk.swapchain, .pImageIndices = &idx,
         };
         const VkResult r = vk_queue_present(&pi);
-        if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) vk_swapchain_lost();
+        if (VK_SURFACE_GONE(r) || r == VK_SUBOPTIMAL_KHR) vk_swapchain_lost();
         else if (r != VK_SUCCESS) VK_LOG("present thread: vkQueuePresentKHR failed (VkResult %d)\n", (int)r);
     }
     timing->blit_ns = rsx_present_thread_now() - t1;
@@ -4943,6 +5090,12 @@ int rsx_vulkan_backend_pump_messages(void)
                     e.window.event == SDL_WINDOWEVENT_MAXIMIZED)) {
             s_vk_resized = 1;
         }
+#ifdef __ANDROID__
+        /* B4S: back from the background, on a new ANativeWindow (vk_swapchain_lost remakes the surface). */
+        else if (e.type == SDL_APP_DIDENTERFOREGROUND ||
+                 (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_SHOWN))
+            s_vk_resized = 1;
+#endif
     }
     return quit ? -1 : 0;
 #endif

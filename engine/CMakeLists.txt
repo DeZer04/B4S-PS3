@@ -237,8 +237,10 @@ endif()
 
 if(PS3RECOMP_RSX_VULKAN)
     target_include_directories(ps3recomp_runtime PRIVATE "${PS3RECOMP_VULKAN_INCLUDE_DIR}")
-    # PUBLIC: ps3recomp_host selects its backend on this definition.
-    target_compile_definitions(ps3recomp_runtime PUBLIC PS3RECOMP_RSX_VULKAN)
+    # B4S: PRIVATE, and ps3recomp_host / a port's main() get it on their own. As PUBLIC it reached every
+    # TU of a port, the lifted chunks too, whose command line then differed from the null build's and
+    # missed ccache: one define cost a full recompile of the lift.
+    target_compile_definitions(ps3recomp_runtime PRIVATE PS3RECOMP_RSX_VULKAN)
     target_link_libraries(ps3recomp_runtime PUBLIC ${CMAKE_DL_LIBS})
     message(STATUS "  Vulkan:       RSX backend enabled (rsx_vulkan_backend.c, headers in ${PS3RECOMP_VULKAN_INCLUDE_DIR})")
 endif()
@@ -758,6 +760,9 @@ if(UNIX)
         runtime/host/host_stubs.c
     )
     target_link_libraries(ps3recomp_host PRIVATE ps3recomp_runtime)
+    if(PS3RECOMP_RSX_VULKAN)   # B4S: selects its backend on it (no longer PUBLIC on the runtime)
+        target_compile_definitions(ps3recomp_host PRIVATE PS3RECOMP_RSX_VULKAN)
+    endif()
     if(NOT WIN32)
         # glibc keeps the math functions in a separate library; MSVC does not.
         target_link_libraries(ps3recomp_host PRIVATE m)

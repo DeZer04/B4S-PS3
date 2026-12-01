@@ -208,7 +208,7 @@ static DWORD WINAPI frame_clock(LPVOID)
 
     int rsx_ok = (rsx_backend_init(WINDOW_WIDTH, WINDOW_HEIGHT, title) == 0);
     fprintf(stderr, "[rsx] %s backend init %s\n", RSX_BACKEND_NAME,
-            rsx_ok ? "OK -- window open" : "FAILED");
+            rsx_ok ? "OK" : "FAILED");   /* B4S: the backend says whether it has a window (Vulkan can go on headless) */
 
     unsigned  last_flip = 0;
     ULONGLONG next_tick = GetTickCount64();

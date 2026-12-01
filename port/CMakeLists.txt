@@ -212,6 +212,12 @@ add_executable(${PROJECT_NAME}
     ${SPU_SOURCES}
 )
 
+# B4S: main() picks the Vulkan backend on this define. The runtime keeps it PRIVATE now, so it reaches
+# main.cpp alone and the lifted chunks keep the null build's command line (and its ccache entries).
+if(PS3RECOMP_RSX_VULKAN)
+    set_property(SOURCE main.cpp APPEND PROPERTY COMPILE_DEFINITIONS PS3RECOMP_RSX_VULKAN)
+endif()
+
 # The lifted SPU sources use bare #include "spu_context.h". Scope that include
 # directory (and their flags) to those TUs alone: adding it to the whole target
 # changes the compile command of every lifted PPU TU, and those are large enough
