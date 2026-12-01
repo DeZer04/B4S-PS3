@@ -179,12 +179,14 @@ def extras(d, flips):
                 out["slots_" + k] = int(b[k])
     x0, x1 = os.path.join(d, "xf0.txt"), os.path.join(d, "xf1.txt")
     if os.path.exists(x0) and os.path.exists(x1):
-        A = {l.split()[0]: kv(l) for l in open(x0) if l.strip()}
-        B = {l.split()[0]: kv(l) for l in open(x1) if l.strip()}
+        A = {l.split()[0]: kv(l) for l in open(x0) if l.strip() and not l.startswith("site ")}
+        B = {l.split()[0]: kv(l) for l in open(x1) if l.strip() and not l.startswith("site ")}
         for op in B:
             if op in A:
-                for k in ("lanes", "differ", "exact_ext", "in_ext", "approx_nonfinite_raw", "inf_times_zero"):
-                    out["shadow_%s_%s" % (op, k)] = int(B[op][k]) - int(A[op][k])
+                for k in ("lanes", "differ", "exact_ext", "in_ext", "approx_nonfinite_raw", "inf_times_zero",
+                          "signed_zero", "opposite_sign"):
+                    if k in B[op] and k in A[op]:
+                        out["shadow_%s_%s" % (op, k)] = int(B[op][k]) - int(A[op][k])
                 out["shadow_%s_ulp_max" % op] = int(B[op]["ulp_max"])
     return out
 
