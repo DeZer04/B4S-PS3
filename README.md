@@ -165,7 +165,9 @@ host along with the sources. `engine/keys/*.local.*` is in `.gitignore`; never c
   - `engine/` is a fork of ps3recomp and keeps upstream's MIT licence and copyright (`engine/LICENSE`); our
     changes to it are under the same terms. Its vendored parts keep their own licences (for example
     `engine/third_party/at3_standalone`, LGPL-2.1, and `engine/third_party/smaa`, MIT).
-  - `third_party/libadrenotools/` (main and the `android/*` branches) is BSD-2-Clause (its `LICENSE` files).
+  - `third_party/libadrenotools/` (main and the `android/*` branches) is BSD-2-Clause (its `LICENSE` files),
+    except `src/hook/kgsl.h`: a Linux kernel UAPI header under `GPL-2.0 WITH Linux-syscall-note`. The
+    syscall note allows its use from userspace; it is part of libadrenotools as published.
   - `third_party/sdl2null/` uses the SDL2 headers (zlib, `SDL2-LICENSE.txt`); the SDL Java glue in
     `android-app/` (`org/libsdl/app`) is SDL2's (zlib).
   - FFmpeg (LGPL-2.1 or later), used for the movies on the `android/ffmpeg` branch, is fetched and built by
