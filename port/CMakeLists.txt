@@ -78,6 +78,30 @@ list(LENGTH RECOMP_SOURCES RECOMP_SOURCE_COUNT)
 message(STATUS "Lifted sources:  ${RECOMP_SOURCE_COUNT} file(s)")
 
 # ---------------------------------------------------------------------------
+# The Android app (optional)
+# ---------------------------------------------------------------------------
+# B4S: PORT_ANDROID_APP builds the Android app's libmain.so (android-app/) instead of the executable: the
+# same sources plus android_app.c (SDL_main, the GPU driver through libadrenotools, the on-screen pad), with
+# SDL2 and libadrenotools linked in. SDL2_DIR names a static Android build of SDL2 whose Java side is in the
+# app (android-app/tools/rn_android_deps.sh); it is looked up here, before the runtime's own find_package,
+# so this directory sees its targets too.
+option(PORT_ANDROID_APP "Android: build the app's libmain.so instead of the executable" OFF)
+set(PORT_ADRENOTOOLS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/libadrenotools" CACHE PATH
+    "libadrenotools source (BSD-2-Clause), for PORT_ANDROID_APP")
+if(PORT_ANDROID_APP)
+    if(NOT ANDROID)
+        message(FATAL_ERROR "PORT_ANDROID_APP is for an Android (NDK toolchain) build")
+    endif()
+    if(NOT EXISTS "${PORT_ADRENOTOOLS_DIR}/CMakeLists.txt")
+        message(FATAL_ERROR "PORT_ANDROID_APP needs -DPORT_ADRENOTOOLS_DIR=<libadrenotools source>")
+    endif()
+    find_package(SDL2 CONFIG REQUIRED)
+    if(NOT TARGET SDL2::SDL2-static)
+        message(FATAL_ERROR "PORT_ANDROID_APP needs a static SDL2 (SDL2::SDL2-static from ${SDL2_DIR})")
+    endif()
+endif()
+
+# ---------------------------------------------------------------------------
 # ps3recomp runtime library
 # ---------------------------------------------------------------------------
 # Built from source as a subdirectory rather than imported as a prebuilt
@@ -201,7 +225,7 @@ if(PORT_ENABLE_SPU AND PORT_SPU_FLASH_PIC_DIR)
     list(APPEND SPU_SOURCES ${SPU_PIC_SOURCES} "${PORT_SPU_FLASH_PIC_DIR}/flash_pic_register.c")
 endif()
 
-add_executable(${PROJECT_NAME}
+set(PORT_SOURCES
     main.cpp
     stubs.cpp
     port_extension.cpp
@@ -211,6 +235,11 @@ add_executable(${PROJECT_NAME}
     ${RECOMP_SOURCES}
     ${SPU_SOURCES}
 )
+if(PORT_ANDROID_APP)
+    add_library(${PROJECT_NAME} SHARED ${PORT_SOURCES} android_app.c)
+else()
+    add_executable(${PROJECT_NAME} ${PORT_SOURCES})
+endif()
 
 # B4S: main() picks the Vulkan backend on this define. The runtime keeps it PRIVATE now, so it reaches
 # main.cpp alone and the lifted chunks keep the null build's command line (and its ccache entries).
@@ -265,6 +294,21 @@ set_target_properties(${PROJECT_NAME} PROPERTIES LINKER_LANGUAGE CXX)
 # B4S: export the symbols so the crash handler's backtrace names the lifted functions.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_options(${PROJECT_NAME} PRIVATE -rdynamic)
+endif()
+
+# B4S: the app's libmain.so. SDL2 goes in whole: its JNI entry points (Java_org_libsdl_app_*) are called only
+# from Java, so nothing on the native side would pull them out of the archive. The runtime's own link of the
+# archive then adds nothing. -Bsymbolic binds the library's calls to its own functions (the lifted code calls
+# across chunks constantly) instead of through the PLT. 16 KiB pages: Android 15 phones load it too.
+if(PORT_ANDROID_APP)
+    add_subdirectory("${PORT_ADRENOTOOLS_DIR}" "${CMAKE_BINARY_DIR}/adrenotools" EXCLUDE_FROM_ALL)
+    set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME main)
+    target_link_libraries(${PROJECT_NAME} PRIVATE adrenotools android log)
+    target_link_options(${PROJECT_NAME} PRIVATE
+        "LINKER:--whole-archive" "$<TARGET_FILE:SDL2::SDL2-static>" "LINKER:--no-whole-archive"
+        "LINKER:-Bsymbolic" "LINKER:-z,max-page-size=16384" -static-libstdc++)
+    # The hook libraries go beside libmain.so in the APK (libadrenotools loads them from nativeLibraryDir).
+    add_dependencies(${PROJECT_NAME} main_hook file_redirect_hook gsl_alloc_hook hook_impl)
 endif()
 
 # Windows system import libraries. dbghelp symbolizes crash-handler addresses
@@ -361,7 +405,7 @@ port_apply_extensions(${PROJECT_NAME})
 # ---------------------------------------------------------------------------
 # Install
 # ---------------------------------------------------------------------------
-install(TARGETS ${PROJECT_NAME} RUNTIME DESTINATION bin)
+install(TARGETS ${PROJECT_NAME} RUNTIME DESTINATION bin LIBRARY DESTINATION lib)
 
 # ---------------------------------------------------------------------------
 # The window launcher (macOS)
