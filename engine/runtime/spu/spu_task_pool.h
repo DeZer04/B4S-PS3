@@ -29,6 +29,9 @@
 #include <pthread.h>
 #include <stddef.h>
 #include <time.h>
+#if defined(__linux__) || defined(__ANDROID__)
+#include <sys/prctl.h>
+#endif
 
 struct spu_task_pool;
 
@@ -60,6 +63,9 @@ typedef struct spu_task_pool {
 
 static inline void* spu_task_pool_thread(void* p)
 {
+#if defined(__linux__) || defined(__ANDROID__)
+    prctl(PR_SET_NAME, (unsigned long)"spupool", 0, 0, 0);   /* B4S research: name the pool threads */
+#endif
     spu_task_pool_item* it = (spu_task_pool_item*)p;
     spu_task_pool* pool = it->pool;
     for (;;) {

@@ -39,6 +39,7 @@
 #include "win32_compat.h"
 
 #include "port_extension.h"   /* optional build extensions (PORT_EXTENSIONS) */
+#include "ps3emu/thread_name.h"   /* B4S research: ps3_thread_name */
 
 #include <atomic>
 #include <stdint.h>
@@ -203,6 +204,7 @@ static void present_guest_frame(void)
 
 static DWORD WINAPI frame_clock(LPVOID)
 {
+    ps3_thread_name("rsx frame");   /* B4S research: the FIFO walker / present thread */
     const char* title = getenv("PS3_TITLE");
     if (!title || !*title) title = "ps3recomp";
 

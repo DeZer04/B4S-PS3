@@ -39,6 +39,20 @@ static inline void ps3_thread_name(const char* fmt, ...)
     w[i] = 0;
     set_desc(GetCurrentThread(), w);
 }
+#elif defined(__linux__) || defined(__ANDROID__)
+/* B4S research (research/thread-names): prctl(PR_SET_NAME) names the calling thread without _GNU_SOURCE, so
+ * /proc/<pid>/task/<tid>/comm tells the threads apart on Linux and Android (15 characters kept). */
+#include <sys/prctl.h>
+static inline void ps3_thread_name(const char* fmt, ...)
+{
+    char s[64];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(s, sizeof s, fmt, ap);
+    va_end(ap);
+    s[15] = 0;
+    prctl(PR_SET_NAME, (unsigned long)s, 0, 0, 0);
+}
 #else
 static inline void ps3_thread_name(const char* fmt, ...) { (void)fmt; }
 #endif
