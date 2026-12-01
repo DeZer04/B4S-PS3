@@ -479,6 +479,30 @@ ABBA blocks (the second BAAB) and an A/A pair on 2 vCPUs. Data: `docs/research/d
   0.003-0.006 per frame on 2 vCPUs (29 in the whole run); the mean queue wait was 1.6 ms (idle cores) and
   5.2 ms (2 vCPU); the mean task run time 4.1 ms on 2 vCPU, so the adaptive threshold was 16 ms there.
 
+### 10.5 Shadow mode: how exact and approximate audio floats differ in battle (`ab_sh_1`) [M]
+
+The MultiStream TUs built with `-DSPU_XFLOAT_SHADOW` (exact results returned, both forms counted), x86;
+counts from boot to the end of a 3-min battle window. Data: `docs/research/data/ab_sh_1.txt`.
+
+| op | lanes | differ | exact result in the extended range | extended-range operand | raw approx Inf/NaN (clamped in v2) | Inf×0-shaped |
+|---|---|---|---|---|---|---|
+| fa | 23.7 G | 3.1 % | 0.035 % | 0.034 % | 0.035 % | 0 |
+| fs | 22.3 G | 2.7 % | 0.0000 % | 0.0000 % | 0 | 0 |
+| fm | 20.6 G | 5.3 % | 0.003 % | 0.005 % | 0.003 % | 1,040 |
+| fma family | 38.7 G | 4.5 % | 0.006 % | 0.007 % | 0.004 % | 171,416 |
+
+- **The audio programs do use the SPU's extended range**, rarely but steadily (~0.03 % of `fa` results,
+  ~240 k lanes per 30 s across ops), plus Inf×0-shaped multiplies. Unhardened approximate floats (v1,
+  §10.2) turned every one of those into Inf/NaN; **the v2 clamp is necessary, not cosmetic** (REVIEW R14).
+- 3-5 % of lanes round differently (RN vs RZ, ≤ 1 ulp for fa/fs/fm; the unfused x86 fma can be far off
+  under cancellation, see the unit test); the extended-range lanes differ by the clamp (exact up to
+  ~6.8e38, approx 3.4e38).
+- At the output level the hardened mode was indistinguishable from exact (§10.4: blocks/s, non-finite,
+  clipping, RMS, peak). That and RPCS3 shipping approximate floats by default are the evidence; no
+  listening test and no offline replay were done.
+- Shadow mode doubles the float work, so in this run the audio thread filled only ~98 of 187.5 blocks/s even
+  with idle cores: a diagnostic build, not for fps.
+
 ## 11. X6 projection and the 35 fps gate (round 2: REVIEW R15, R16, R18)
 
 **What changed since round 1.** (1) The PC cannot show the slots' X6 effect: with idle cores they remove
