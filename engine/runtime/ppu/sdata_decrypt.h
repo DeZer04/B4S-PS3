@@ -15,14 +15,19 @@
  *                                             : key_result
  *   plaintext  = AES_CBC_decrypt(key_final, iv=npd.digest, ciphertext)
  *
- * Self-contained (compact AES-128), header-only static inline.
+ * Self-contained (compact AES-128), header-only static inline. The two keys
+ * are not in the repository: they come from engine/keys (ps3_keys.h); without
+ * them sdata_decrypt() logs that once and returns NULL.
  */
 #ifndef SDATA_DECRYPT_H
 #define SDATA_DECRYPT_H
 
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+
+#include "../../keys/ps3_keys.h"   /* engine/keys/ps3_keys.local.h, untracked */
 
 /* ---- compact AES-128 (public-domain style) ---------------------------- */
 static const uint8_t SD_sbox[256] = {
@@ -129,10 +134,15 @@ static inline uint64_t sd_be64(const uint8_t* p){ return ((uint64_t)sd_be32(p)<<
  * *out_size bytes, or NULL if not NPD / unsupported (EDAT needing a license).
  * Caller frees. */
 static inline uint8_t* sdata_decrypt(const uint8_t* d, size_t n, size_t* out_size){
-    static const uint8_t SDAT_KEY[16]  = {0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00};
-    static const uint8_t EDAT_KEY_0[16]= {0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00};
+    static const uint8_t SDAT_KEY[16]  = PS3_KEY_SDAT_KEY;
+    static const uint8_t EDAT_KEY_0[16]= PS3_KEY_EDAT_KEY_0;
     static const uint8_t ZERO_IV[16]   = {0};
     if(n < 0x100 || d[0]!='N' || d[1]!='P' || d[2]!='D') return NULL;
+    if(!PS3_KEYS_HAVE_SDATA){
+        static int said = 0;
+        if(!said){ said = 1; fprintf(stderr, "[sdata] SDATA decryption disabled -- %s\n", PS3_KEYS_HELP); }
+        return NULL;
+    }
     const uint8_t* digest   = d + 0x40;
     const uint8_t* dev_hash = d + 0x60;
     uint32_t flags     = sd_be32(d + 0x80);
