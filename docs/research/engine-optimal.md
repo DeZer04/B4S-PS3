@@ -424,3 +424,55 @@ other thread on vCPU 2; `0,2` = all threads share both. Data: `docs/research/dat
   PPU threads) to the A55s, and do not dedicate an A78 to the main thread.
 - One more starved xfloat pair: exact 45.1 fps vs approximate 49.4/47.9 (+4 to +9 %); with §10.2's
   pair (+2.1 %) the approximate audio floats are worth ~+2 to +9 % fps when cores are scarce.
+
+## 11. X6 projection and the 35 fps gate
+
+**Inputs.** X6 run4 (pre-merge build, st020, no patch/DLC, CPU only), per frame at the window's clocks
+(big cores 1.5-1.9 GHz): pool 182.1, audio 32.0, main 28.3, nativeFiber 19.5, RSX FIFO walker 10.0,
+other PPU ~14, other host 10.0 = 298.6 ms; 13.9 fps; the phone was saturated (0.4 of 8 cores idle,
+~3.4 cores of other load incl. 45 % IRQ and a phone deep in swap).
+**X6/PC per-thread ratio** for continuously busy threads: audio 32.0/10.9 = 2.9 (pure lifted SPU code,
+the best proxy for SPU work), main 2.6, nativeFiber 3.2 (stages differ: st020 vs st018).
+
+**Step by step** (ms CPU per frame on the X6; ranges carry the uncertainty):
+
+| Step | pool | audio (real-time) | main | nativeFiber | RSX | other | total | basis |
+|---|---|---|---|---|---|---|---|---|
+| run4 as measured | 182.1 | 32.0 | 28.3 | 19.5 | 10.0 | ~24 | 298.6 | [M] |
+| + merged PPU patch | 182 | 32 | 25.1 | 16.8 | 10 | 24 | 290 | [M x86 -11/-14 %], [E] same on ARM |
+| + 6 run slots | **33-59** (central 45) | 32 | 25.1 | 16.8 | 10 | 20 | **150-176** | PC slots pool 11.3 (starved) to 20.5 (idle cores) × 2.9 [E]; the X6's extra 4.4x/86 ms sys assumed gone [E] |
+| + approx. audio floats | 45 | **14** | 25.1 | 16.8 | 10 | 20 | **~131** (119-145) | [M] PC -55 % on that thread; ×0.45 [E] |
+| + PPU lifter work (VMX, flags, locals) | 45 | 14 | 18-21 | 9-12 | 10 | 17 | **~110** (96-125) | [E] §2, §9 #2-#3, not prototyped |
+| + SPU locals / job floats | 34-45 | 14 | 19.5 | 10.5 | 10 | 17 | ~100 | [E], high risk for the job floats |
+
+**From CPU to fps.** §10.3 shows that when cores are scarce the frame is bound by the combined throughput of
+the frame-critical threads, so fps ≈ (capacity − real-time load) / (frame-bound CPU per frame). Capacity
+measured on the saturated X6: 13.9 fps × 298.6 ms = **4.15 cores' worth** for the game; the audio thread is
+real-time (its cost per second, ~445 ms/s exact or ~200 approx., does not scale with fps).
+
+| Package | frame-bound CPU (ms) | fps, game gets 4.15 cores | fps, one A78 kept for RSX (3.15) |
+|---|---|---|---|
+| measured changes only (merged patch + slots + approx. audio floats) | 117 (105-131) | **~34 (30-38)** | **~25 (22-28)** |
+| + PPU lifter work (estimated) | 96 (82-111) | ~41 (36-48) | ~31 (27-36) |
+| + SPU locals / job floats (estimated, risky) | 86 | ~46 | ~34 |
+
+Further corrections that all point down: the window clocks were 1.5-1.9 GHz and fell to the 1.5 GHz cap
+by its end (sustained: about -5 to -10 %); the X6 numbers are from st020 and the PC ratios from st018;
+the main thread needs its own CPU plus waits inside each frame (at 35 fps it has 28.6 ms for 18-25 ms of
+CPU). One point up: the 3.4 cores of other load on the phone (swap, IRQ) may shrink with less memory
+pressure and in the APK's top-app cgroup.
+
+**Go/no-go.**
+- **Gate as stated (≥ 35 fps CPU-only):** with what is measured here the central estimate is ~34 fps
+  (30-38), at the gate but not over it, and it rests on two estimated steps (the X6 magnitude of the slots,
+  and the X6 ratio of the audio change). **Not established; borderline.** It becomes likely (~41, 36-48)
+  only with the PPU lifter work (VMX lowering, flags, registers as locals), which is estimated, not
+  prototyped.
+- **Gate with a core kept for the RSX backend** (REVIEW R5; the real game needs it): ~25 fps (22-28) with
+  the measured changes, ~31 (27-36) with the lifter work. **No-go** for 35 on current evidence. That is
+  about the PS4-base port's ~28 fps with rendering, so on today's evidence the PS3 base would not clearly
+  beat it.
+- **Decision rule I propose:** port `research/spu-slots` + `research/spu-xfloat` (audio only) to the merged
+  tree, build for Android, and measure on the X6 when allowed (§12). If CPU-only battle reaches **≥ 32 fps**
+  with them, the lifter work (VMX lowering first, then flags/locals) is worth doing and the gate is in
+  reach; below ~28 fps, stop the PS3 base.
