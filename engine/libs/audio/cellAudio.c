@@ -160,6 +160,10 @@ static int           s_mix_thread_live = 0;
 #endif
 static mutex_t       s_audio_mutex;
 
+/* B4S: blocks submitted while the device queue was empty (the device was starved: a gap or a click), for
+ * PS3_AUDIO_STATS. */
+static unsigned long long s_audio_underruns;
+
 /* Output mix buffer (stereo, one block worth) */
 static float s_mix_buffer[CELL_AUDIO_BLOCK_SAMPLES * 2];
 
@@ -194,6 +198,10 @@ static int audio_backend_init(void)
         return -1;
     }
 
+    /* B4S: what the device really is (on Android AAudio or OpenSL ES, whose buffer can be far larger than a block). */
+    printf("[cellAudio] SDL audio: driver %s, %d Hz, %d ch, format 0x%x, %u samples per buffer (wanted %u)\n",
+           SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "?", have.freq, (int)have.channels,
+           (unsigned)have.format, (unsigned)have.samples, (unsigned)want.samples);
     SDL_PauseAudioDevice(s_sdl_audio_dev, 0); /* Start playback */
     return 0;
 }
@@ -209,6 +217,9 @@ static void audio_backend_shutdown(void)
 static void audio_backend_submit(const float* stereo_samples, u32 num_samples)
 {
     if (s_sdl_audio_dev) {
+        static int started;
+        if (started && SDL_GetQueuedAudioSize(s_sdl_audio_dev) == 0) s_audio_underruns++;   /* B4S */
+        started = 1;
         SDL_QueueAudio(s_sdl_audio_dev, stereo_samples,
                        num_samples * 2 * sizeof(float));
     }
@@ -445,7 +456,7 @@ static inline float ld_be_f32(const float* p)
  * blocks. `t` is CLOCK_BOOTTIME seconds (= /proc/uptime), so a driver can aggregate the lines of a window.
  * Real time is 187.5 blocks per port per second (48 kHz / 256). */
 typedef struct {
-    unsigned long long blocks, nz_blocks, samples, nonfinite, clipped;
+    unsigned long long blocks, nz_blocks, samples, nonfinite, clipped, mixed;
     double sumsq, sum, peak;
     unsigned zero_run, zero_run_max;
 } audio_pcm_stats;
@@ -481,6 +492,7 @@ static void audio_stats_flush(void)
     struct timespec ts;
     clock_gettime(CLOCK_BOOTTIME, &ts);
     const uint64_t now = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+    s_pcm.mixed++;                   /* B4S: one call per mixed block */
     if (!next_ns) { next_ns = now + 1000000000ull; return; }
     if (now < next_ns) return;
     next_ns += 1000000000ull;
@@ -490,10 +502,24 @@ static void audio_stats_flush(void)
     if (f) {
         const double n = s_pcm.samples ? (double)s_pcm.samples : 1.0;
         fprintf(f, "t=%.3f blocks=%llu nz_blocks=%llu samples=%llu nonfinite=%llu clipped=%llu rms=%.6f peak=%.6f "
-                   "dc=%.6f zero_run_max=%u\n", now / 1e9, s_pcm.blocks, s_pcm.nz_blocks, s_pcm.samples,
-                s_pcm.nonfinite, s_pcm.clipped, sqrt(s_pcm.sumsq / n), s_pcm.peak, s_pcm.sum / n, s_pcm.zero_run_max);
+                   "dc=%.6f zero_run_max=%u mixed=%llu underruns=%llu\n", now / 1e9, s_pcm.blocks, s_pcm.nz_blocks,
+                s_pcm.samples, s_pcm.nonfinite, s_pcm.clipped, sqrt(s_pcm.sumsq / n), s_pcm.peak, s_pcm.sum / n,
+                s_pcm.zero_run_max, s_pcm.mixed, s_audio_underruns);
         fclose(f);
     }
+    /* B4S: every 10 s a summary in the game's own log: mixed blocks/s against real time (187.5), the share of
+     * port blocks that held sound, and the device underruns. */
+    {
+        static unsigned secs;
+        static unsigned long long mixed, blocks, nz, under;
+        mixed += s_pcm.mixed; blocks += s_pcm.blocks; nz += s_pcm.nz_blocks; under += s_audio_underruns;
+        if (++secs == 10) {
+            printf("[audio] 10 s: %.1f blocks/s mixed (real time 187.5), %.1f%% of port blocks with data, %llu underruns\n",
+                   mixed / 10.0, blocks ? 100.0 * nz / blocks : 0.0, under);
+            secs = 0; mixed = blocks = nz = under = 0;
+        }
+    }
+    s_audio_underruns = 0;
     const unsigned run = s_pcm.zero_run;
     memset(&s_pcm, 0, sizeof s_pcm);
     s_pcm.zero_run = run;            /* a run may continue into the next second */
