@@ -212,25 +212,6 @@ add_executable(${PROJECT_NAME}
     ${SPU_SOURCES}
 )
 
-# B4S research (research/spu-xfloat): PORT_SPU_XFLOAT_SWITCH_TUS = a regex of lifted SPU sources built with
-# -DSPU_XFLOAT_APPROX_SWITCH (run-time switchable approximate floats, e.g. the MultiStream audio programs);
-# PORT_SPU_XFLOAT_SHADOW=ON builds them with -DSPU_XFLOAT_SHADOW instead (exact results, both forms counted).
-set(PORT_SPU_XFLOAT_SWITCH_TUS "" CACHE STRING "Regex of SPU sources with the approximate-float switch")
-option(PORT_SPU_XFLOAT_SHADOW "Build the switched SPU sources in shadow mode" OFF)
-if(PORT_SPU_XFLOAT_SWITCH_TUS)
-    if(PORT_SPU_XFLOAT_SHADOW)
-        set(_xf_def SPU_XFLOAT_SHADOW)
-    else()
-        set(_xf_def SPU_XFLOAT_APPROX_SWITCH)
-    endif()
-    foreach(_src IN LISTS SPU_SOURCES)
-        if(_src MATCHES "${PORT_SPU_XFLOAT_SWITCH_TUS}")
-            set_property(SOURCE "${_src}" APPEND PROPERTY COMPILE_DEFINITIONS ${_xf_def})
-            message(STATUS "xfloat ${_xf_def}: ${_src}")
-        endif()
-    endforeach()
-endif()
-
 # The lifted SPU sources use bare #include "spu_context.h". Scope that include
 # directory (and their flags) to those TUs alone: adding it to the whole target
 # changes the compile command of every lifted PPU TU, and those are large enough
@@ -245,6 +226,36 @@ if(SPU_SOURCES)
         COMPILE_DEFINITIONS SPU_USE_DISPATCH_MT)
     if(NOT MSVC OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         set_source_files_properties(${SPU_SOURCES} PROPERTIES COMPILE_OPTIONS "-O2")
+    endif()
+endif()
+
+# B4S research (research/spu-xfloat): PORT_SPU_XFLOAT_SWITCH_TUS = a regex of lifted SPU sources built with
+# -DSPU_XFLOAT_APPROX_SWITCH (run-time switchable approximate floats, e.g. the MultiStream audio programs);
+# PORT_SPU_XFLOAT_SHADOW=ON builds them with -DSPU_XFLOAT_SHADOW instead (exact results, both forms counted).
+# It must come after the set_source_files_properties() above: that call replaces COMPILE_DEFINITIONS, so a
+# define appended before it is lost without a warning. The check below fails the configure if that happens.
+set(PORT_SPU_XFLOAT_SWITCH_TUS "" CACHE STRING "Regex of SPU sources with the approximate-float switch")
+option(PORT_SPU_XFLOAT_SHADOW "Build the switched SPU sources in shadow mode" OFF)
+if(PORT_SPU_XFLOAT_SWITCH_TUS)
+    if(PORT_SPU_XFLOAT_SHADOW)
+        set(_xf_def SPU_XFLOAT_SHADOW)
+    else()
+        set(_xf_def SPU_XFLOAT_APPROX_SWITCH)
+    endif()
+    set(_xf_n 0)
+    foreach(_src IN LISTS SPU_SOURCES)
+        if(_src MATCHES "${PORT_SPU_XFLOAT_SWITCH_TUS}")
+            set_property(SOURCE "${_src}" APPEND PROPERTY COMPILE_DEFINITIONS ${_xf_def})
+            get_source_file_property(_xf_defs "${_src}" COMPILE_DEFINITIONS)
+            if(NOT "${_xf_def}" IN_LIST _xf_defs)
+                message(FATAL_ERROR "xfloat: ${_xf_def} did not stick on ${_src} (${_xf_defs})")
+            endif()
+            message(STATUS "xfloat ${_xf_def}: ${_src} (${_xf_defs})")
+            math(EXPR _xf_n "${_xf_n} + 1")
+        endif()
+    endforeach()
+    if(_xf_n EQUAL 0)
+        message(FATAL_ERROR "xfloat: PORT_SPU_XFLOAT_SWITCH_TUS matched no SPU source")
     endif()
 endif()
 
