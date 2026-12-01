@@ -20,12 +20,19 @@ Usage:
 import argparse, glob, hashlib, os, struct, sys, zlib
 from Crypto.Cipher import AES
 
-SDAT_KEY   = bytes([0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00])
-EDAT_KEY_0 = bytes([0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00])
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from ps3_keys import load_key, HELP as KEYS_HELP
+
+# Not in the repository: engine/keys/ps3_keys.local.json (or .h), see ps3_keys.py. None without it.
+SDAT_KEY   = load_key("SDAT_KEY")
+EDAT_KEY_0 = load_key("EDAT_KEY_0")
 ZERO_IV    = b"\x00" * 16
 
 def sdata_decrypt(d: bytes):
     if len(d) < 0x100 or d[:3] != b"NPD":
+        return None
+    if SDAT_KEY is None or EDAT_KEY_0 is None:
+        print(f"  SDATA decryption disabled -- {KEYS_HELP}", file=sys.stderr)
         return None
     digest   = d[0x40:0x50]
     dev_hash = d[0x60:0x70]
