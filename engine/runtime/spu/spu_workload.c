@@ -1312,8 +1312,7 @@ static void* spu_xfloat_ctl_thread(void* p)
         FILE* f = fopen(path, "r");
         int v;
         if (f) { if (fscanf(f, "%d", &v) == 1) { __atomic_store_n(&g_spu_xfloat_approx, v != 0, __ATOMIC_RELAXED);
-                     if (v != last) { fprintf(stderr, "[spu_workload] SPU xfloat %s
-", v ? "APPROXIMATE" : "exact"); last = v; } }
+                     if (v != last) { fprintf(stderr, "[spu_workload] SPU xfloat %s\n", v ? "APPROXIMATE" : "exact"); last = v; } }
                  fclose(f); }
         const struct timespec ts = { 0, 250000000L };
         nanosleep(&ts, NULL);
