@@ -3,7 +3,8 @@
 # at runtime (PS3RECOMP_SPU_TASK_SLOTS_CTL) and, optionally, the process confined to fewer vCPUs.
 #   eng_abrun.sh TAG BINARY SEG_SECONDS "MODE:CPUS[:XF] MODE:CPUS[:XF] ..." [VAR=value ...]
 #   MODE: what goes into the control file (0 = the task pool, N = N run slots)
-#   CPUS: "all" or a taskset list such as 0,2,4,6 (applied to every thread with taskset -a -p)
+#   CPUS: "all" or a taskset list such as 0,2,4,6 (applied to every thread with taskset -a -p), or
+#         MAIN/OTHER such as 0/2,4: the main PPU thread alone on MAIN, every other thread on OTHER
 #   XF:   optional, 0/1 into the SPU xfloat control file (research/spu-xfloat builds)
 # Each segment: switch, settle 4 s, snapshot, SEG_SECONDS, snapshot. Output /mnt/f/basara_work/eng_runs/TAG/segNN_*/
 # with the same files eng_report.py reads, plus tasks.txt (the pool's task counter at both ends).
@@ -50,10 +51,13 @@ if [ $TB != 0 ]; then
   i=0; curcpus=all
   for spec in $SEGS; do
     i=$((i+1)); IFS=: read -r mode cpus xf <<< "$spec"; xf=${xf:-0}
-    D=$OUT/$(printf "seg%02d_m%s_c%s_x%s" $i $mode $(echo $cpus | tr ',' '-') $xf); mkdir -p $D
+    D=$OUT/$(printf "seg%02d_m%s_c%s_x%s" $i $mode $(echo $cpus | tr ',/' '-_') $xf); mkdir -p $D
     echo $mode > $CTL; echo $xf > $XCTL
     if [ "$cpus" != "$curcpus" ]; then
-      if [ "$cpus" = all ]; then taskset -a -p -c 0-$(( $(nproc) - 1 )) $PID > /dev/null; else taskset -a -p -c $cpus $PID > /dev/null; fi
+      if [ "$cpus" = all ]; then taskset -a -p -c 0-$(( $(nproc) - 1 )) $PID > /dev/null
+      elif [ "${cpus#*/}" != "$cpus" ]; then   # MAINSET/OTHERSET, e.g. 0/2,4: the main PPU thread alone on 0
+        taskset -a -p -c ${cpus#*/} $PID > /dev/null; taskset -p -c ${cpus%%/*} $PID > /dev/null
+      else taskset -a -p -c $cpus $PID > /dev/null; fi
       curcpus=$cpus
     fi
     sleep 4
