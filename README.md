@@ -20,7 +20,9 @@ open question; see `docs/research/engine-optimal.md` for the engine research and
 - Poco X6, CPU only (no RSX drawing): battle st020 (no patch/DLC) at 13.9-14.9 fps, ~295 ms CPU/frame
   (build from before the merged perf patches, lift at -O1). The 16.2 fps reported on 2026-11-30 divided
   by 60 s instead of the real 70 s window.
-- RSX on Android (Vulkan backend + Turnip) is being built in `android-app/` (agent APK3, unfinished).
+- RSX on Android: the Vulkan backend runs the game on lavapipe (Linux x86-64) from boot to the 3D
+  pre-battle screen; the APK (`android-app/`, Turnip through libadrenotools) boots and flips on the X6,
+  but 0.1.0 showed a black screen (no Vulkan surface). 0.1.1 has the fix and is not yet run on the phone.
 
 ## Research branches
 
@@ -48,6 +50,7 @@ open question; see `docs/research/engine-optimal.md` for the engine research and
 | `tools/` | lifters for SPURS job binaries (`lift_spurs_jobs.py`) and flash plug-ins (`lift_flash_pic.py`), lift patchers (`patch_lift_optnone.py`, `patch_lift_native.py`), run/profile scripts (`wsl_*.sh`, `hook_*.sh`), `<build-host>` agent workspaces (`rn_ag_setup.sh`, `ag_sync.sh`), X6 scripts (`x6_*.sh`), RPCS3/PS4 comparison helpers (`*.ps1`). |
 | `android-app/` | the PS3-base APK shell (`io.github.dezer04.b4sps3`); see its README. |
 | `third_party/sdl2null/` | a null SDL2 for headless builds. Run `fetch_headers.sh` once to get the SDL2 2.32.10 headers. |
+| `third_party/libadrenotools/` | libadrenotools (BSD-2-Clause) for the APK: Turnip under a second Vulkan loader. |
 | `docs/research/` | research reports: P0 results, SPURS job chains, the NEON/agy report, and `engine-optimal.md`. |
 | `docs/review/` | the review discussion file. |
 | `docs/import-manifest.sha256` | the import point (below). |
@@ -60,7 +63,8 @@ rsync from those paths):
 
 - `engine/` = `F:\basara_work\ps3\ps3recomp`: upstream e85647a plus its uncommitted changes on the
   local branch `android` (35 modified + 2 new files), which include the merged `ag/{arm,spu,ppu,task}.patch`.
-  Not imported: `ag/ppu_neon.patch` (skipped at the merge), `ag/apk3.patch` (APK3's work in progress).
+  Not imported: `ag/ppu_neon.patch` (skipped at the merge); `ag/apk3.patch` came later, as the
+  `android/apk3` commits.
 - `port/` = `recomp/port`, `tools/` = `tools/*` (top level), `android-app/` = `android-app` (sources only),
   `third_party/sdl2null/` = `sdl2_null.c`, `SDL2Config.cmake`, the licence.
 
