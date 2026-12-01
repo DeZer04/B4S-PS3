@@ -439,6 +439,41 @@ other thread on vCPU 2; `0,2` = all threads share both. Data: `docs/research/dat
   (+2.1 %): **the mechanism is solid (the audio thread's CPU halves), the fps magnitude when starved is
   not (+2 to +9 %, two estimates that disagree by more than either's size).**
 
+### 10.4 Second round: slots v2, hardened approximate audio floats, audio invariants (`ab_v2_1`) [M]
+
+Variant `v2` (pre-merge base + `research/spu-slots` v2 + `research/spu-xfloat` v2 on the MultiStream TUs +
+`research/audio-stats`), 20 segments from B+60: A/A, slots ABBA and xfloat ABBA with idle cores, then two
+ABBA blocks (the second BAAB) and an A/A pair on 2 vCPUs. Data: `docs/research/data/ab_v2_1.txt`.
+
+| arm | segments | fps | process CPU | pool | audio thread | audio blocks/s with data (of 187.5) |
+|---|---|---|---|---|---|---|
+| 16 vCPU, pool (A/A first) | 1, 2, 4, 5 | 59.6-59.9 | 66.7, 66.0, 64.9, 66.4 | 34.2, 41.5, 32.6, 33.6 | 12.0-14.2 | 187.4 (186.7) |
+| 16 vCPU, 6 slots v2 | 3, 6, 8, 9 | 58.7-60.0 | 53.4, 54.2, 53.8, 53.8 | 19.6-20.4 | 11.7-11.8 | 187.4 (183.8 in seg 3) |
+| 16 vCPU, slots + approx floats | 7, 10 | 60.0 | 48.9, 49.8 | 20.2-20.7 | **6.7-6.9** | 187.4 |
+| **2 vCPU, pool** | 11, 14, 16, 17, 19, 20 | 44.5-47.8 | 40.9-43.9 | 14.1-15.2 | 10.1-10.8 | **127-136** |
+| **2 vCPU, 6 slots v2** | 12, 13, 15, 18 | 45.2-46.1 | 42.3-43.6 | 10.1-12.1 | 11.2-11.5 | **140-144** |
+
+- **Slots with idle cores, reproduced:** process -18 % (65.9 → 53.8 ms/frame, ABBA medians), pool -40 %,
+  sys -50 %, involuntary switches 670-1000 → 0. A/A at the start: 66.7 vs 66.0 (1 %).
+- **Slots when starved: no fps effect.** A least-squares fit with a time term over the ten 2-vCPU
+  segments gives **-0.30 fps (se 0.37, t -0.8)** for the slots, against a drift of +0.31 fps per segment
+  (the A/A pair at the end is 47.8/47.8 vs 44.5 at the start of the arm). So the PC cannot show an fps gain
+  for the slots when cores are scarce: §10.2's "+2.6 %" was drift (REVIEW R12, R15.1). What the slots do
+  change when starved: the pool's run-queue wait (220 → 50 ms/frame) and the audio thread gets ~8 % more
+  CPU, filling more audio blocks.
+- **Approximate audio floats, hardened (NaN/Inf-free):** the audio thread -42 % (11.8 → 6.8 ms/frame; the
+  unhardened v1 gave -55 %), process -8 %, and **the audio output is unchanged by every check that needs
+  no ears**: 187.4 blocks/s with data, 0 non-finite and 0 clipped samples, RMS 0.0126/0.0150 against
+  0.0125-0.0152 in the exact segments, peak 0.163-0.174 in both. (Shadow-mode counts: §10.5.)
+- **Audio does not keep real time when cores are scarce (REVIEW R18): on 2 vCPUs only 127-144 of the
+  187.5 blocks per second hold data** (the mixer clears a block after reading it, so an empty block in
+  battle is one the game did not write in time), with runs of 8 empty blocks. With idle cores every
+  block is filled. So the audio work is real-time work, not per-frame work, and a starved host simply
+  drops part of it.
+- Slot counters (v2): no task ever blocked; the valve fired 0-0.001 times per frame with idle cores and
+  0.003-0.006 per frame on 2 vCPUs (29 in the whole run); the mean queue wait was 1.6 ms (idle cores) and
+  5.2 ms (2 vCPU); the mean task run time 4.1 ms on 2 vCPU, so the adaptive threshold was 16 ms there.
+
 ## 11. X6 projection and the 35 fps gate
 
 **Inputs.** X6 run4 (pre-merge build, st020, no patch/DLC, CPU only), per frame at the window's clocks
