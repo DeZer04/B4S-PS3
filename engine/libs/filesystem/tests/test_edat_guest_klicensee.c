@@ -101,6 +101,10 @@ static void check(int ok, const char* what)
 int main(int argc, char** argv)
 {
     if (argc < 2) { puts("FAIL: usage: test_edat_guest_klicensee SCRATCH_DIR"); return 1; }
+    if (!PS3_KEYS_HAVE_EDAT) {   /* the fixture's dev_hash needs NP_OMAC_KEY_2 (engine/keys) */
+        printf("SKIP: %s\n", PS3_KEYS_HELP);
+        return 0;
+    }
     const char* dir = argv[1];
     char in[1024], out[1024], what[160];
     snprintf(in, sizeof in, "%s/data.edat", dir);
