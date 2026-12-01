@@ -27,7 +27,12 @@ open question; see `docs/research/engine-optimal.md` for the engine research and
 - `research/spu-slots`: a bounded SPU task scheduler (`PS3RECOMP_SPU_TASK_SLOTS=N`, run-time switch
   `PS3RECOMP_SPU_TASK_SLOTS_CTL`), see `docs/research/engine-optimal.md` §10.1.
 - `research/spu-xfloat`: an opt-in approximate SPU float mode for selected lifted programs
-  (`-DSPU_XFLOAT_APPROX_SWITCH` per TU, `PS3RECOMP_SPU_XFLOAT_APPROX` / `PS3RECOMP_SPU_XFLOAT_CTL`), §10.2.
+  (`-DSPU_XFLOAT_APPROX_SWITCH` per TU, `PS3RECOMP_SPU_XFLOAT_APPROX` / `PS3RECOMP_SPU_XFLOAT_CTL`),
+  NaN/Inf-free; `-DSPU_XFLOAT_SHADOW` counts exact vs approximate; §10.2-10.5.
+- `research/audio-stats`: per-second PCM statistics of the game's audio (`PS3_AUDIO_STATS=<file>`: blocks/s
+  with data, non-finite, clipping, RMS, peak), §10.4.
+- `tools/research/apply_spu_slots.py` and `apply_spu_xfloat.py` put the first two onto any ps3recomp tree;
+  `tools/x6_abrun.sh` is the X6 in-run A/B (written, not yet run).
 
 ## Layout
 
