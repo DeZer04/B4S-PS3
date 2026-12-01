@@ -8,21 +8,26 @@ lifted from the decrypted EBOOT to C++, SPU programs, SPURS job binaries and fir
 lifted to C, and the system libraries run as HLE. This repository holds only the engine, the port glue,
 the scripts and the research notes. **No game code or data is in it** (see [Legal](#legal)).
 
-This is the sibling of the PS4-base port (`B4S-Android`). Which base is worth finishing on the X6 is the
-open question; see `docs/research/engine-optimal.md` for the engine research and the go/no-go numbers.
+This is the sibling of the PS4-base port (`B4S-Android`). **The PS3 base is frozen and handed over**; work
+continues on the PS4 base. Start with [HANDOVER.md](HANDOVER.md): status and decision, what works, the
+branch map, how to build and run, open problems and the ranked optimization opportunities.
+`docs/research/engine-optimal.md` has the engine research and the go/no-go numbers.
 
-## Status (2026-12-01)
+## Status (2026-12-01, frozen)
 
 - PC (WSL x86-64, null RSX, `PS3_RSX_NULL_NODRAW=1`): boots, plays the opening movie, reaches battle;
   battle runs at the 60 fps vsync cap. Locked whole-process CPU on `<build-host>`, battle st021 with
-  patch+DLC: 81.8 ms/frame base, 74.2 with the PPU patch alone (A/B); the fully merged build has not been
-  measured yet.
+  patch+DLC: 81.8 ms/frame base, 74.2 with the PPU patch alone (A/B). The merged build against the base
+  (in-run A/B, `docs/research/data/merge_ab_fit_*.txt`): +9 % fps and -18 % process CPU with 16 vCPU; no
+  significant effect with 4 vCPU (unproven there).
 - Poco X6, CPU only (no RSX drawing): battle st020 (no patch/DLC) at 13.9-14.9 fps, ~295 ms CPU/frame
   (build from before the merged perf patches, lift at -O1). The 16.2 fps reported on 2026-11-30 divided
   by 60 s instead of the real 70 s window.
 - RSX on Android: the Vulkan backend runs the game on lavapipe (Linux x86-64) from boot to the 3D
-  pre-battle screen; the APK (`android-app/`, Turnip through libadrenotools) boots and flips on the X6,
-  but 0.1.0 showed a black screen (no Vulkan surface). 0.1.1 has the fix and is not yet run on the phone.
+  pre-battle screen; the APK (`android-app/`, Turnip through libadrenotools) renders on the X6. 0.1.2 on
+  `android/x6-app`: full screen with `B4S_DISPLAY_LINES=0`, the swapchain no longer remade on
+  `VK_SUBOPTIMAL_KHR` alone, audio statistics.
+- The X6 in-run A/B session (`docs/research/engine-optimal.md` §12) was prepared but not run.
 
 ## Research branches
 

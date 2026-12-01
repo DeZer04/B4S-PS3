@@ -1,0 +1,40 @@
+# Merged tree vs the pre-merge base, in-run A/B on <build-host>, 4 vCPU (taskset -c 0,2,4,6: the CPU-starved arm).
+# Battle (stage st020.arc, reached with tools/pad_to_battle_st018.txt), window B+20..B+80 s, null RSX (PS3_RSX_NULL_NODRAW=1), SPU task pool, GCM_PARK_GRACE_MS=5000
+# in both arms. Runs: sb1-sb3 base, sm1-sm3 merged, alternating; t = minutes from the first run.
+# Per frame: fps; CPU ms user+sys for the process, the main PPU thread, the SPU pool, the busiest host thread and
+# the sound threads; tpf = SPU tasks; minflt = minor faults; pool.vol/inv = the pool's voluntary/involuntary
+# switches; pool.rqw = its run-queue wait. Fit: y = a + b*merged + c*minutes, b with its standard error.
+
+run     arm      t      fps     proc proc.usr proc.sys     main main.usr main.sys     pool pool.usr pool.sys     host    sound      tpf   minflt pool.vol pool.inv pool.rqw
+sb2       B    0.0    42.78    67.47    60.02     7.45    11.26    10.20     1.06    28.61    23.90     4.71    15.08     0.74    39.05   161.10   122.74  3383.99   119.76
+sm2       M    7.7    44.96    62.87    54.91     7.96    11.19     9.99     1.20    24.11    18.81     5.31    15.38     0.68    38.73     5.77    66.23  3912.86   155.37
+sm1       M   16.4    43.71    63.94    55.56     8.38    11.35    10.12     1.23    24.87    19.24     5.63    15.38     0.70    39.07     5.75    66.52  4308.22   162.18
+sb1       B   24.2    44.05    66.94    59.97     6.97    11.21    10.22     1.00    28.12    23.83     4.29    14.91     0.73    38.73   158.34   124.21  3009.53   114.27
+sb3       B   32.3    45.27    60.54    53.52     7.02    11.11    10.03     1.08    23.49    18.97     4.52    15.00     0.74    39.16   158.38   172.91  2792.42   104.35
+sm3       M   40.0    44.85    61.51    53.48     8.03    11.39    10.04     1.35    22.74    17.37     5.36    15.47     0.74    38.69     5.67   119.14  3841.19   153.98
+
+metric            base med [min-max]       merged med [min-max]      M/B         fit b (se)  drift/h
+fps          44.05 [  42.78-  45.27]    44.85 [  43.71-  44.96]    1.018      0.37 ( 0.72)     2.38
+proc         66.94 [  60.54-  67.47]    62.87 [  61.51-  63.94]    0.939     -1.92 ( 2.03)    -6.77
+proc.usr     59.97 [  53.52-  60.02]    54.91 [  53.48-  55.56]    0.916     -2.92 ( 2.00)    -6.29
+proc.sys      7.02 [   6.97-   7.45]     8.03 [   7.96-   8.38]    1.144      1.00 ( 0.19)    -0.49
+main         11.21 [  11.11-  11.26]    11.35 [  11.19-  11.39]    1.012      0.12 ( 0.09)     0.03
+main.usr     10.20 [  10.03-  10.22]    10.04 [   9.99-  10.12]    0.985     -0.09 ( 0.08)    -0.10
+main.sys      1.06 [   1.00-   1.08]     1.23 [   1.20-   1.35]    1.163      0.21 ( 0.05)     0.14
+pool         28.12 [  23.49-  28.61]    24.11 [  22.74-  24.87]    0.858     -2.60 ( 1.44)    -5.39
+pool.usr     23.83 [  18.97-  23.90]    18.81 [  17.37-  19.24]    0.789     -3.54 ( 1.48)    -5.11
+pool.sys      4.52 [   4.29-   4.71]     5.36 [   5.31-   5.63]    1.187      0.94 ( 0.16)    -0.28
+host         15.00 [  14.91-  15.08]    15.38 [  15.38-  15.47]    1.025      0.41 ( 0.07)    -0.02
+sound         0.74 [   0.73-   0.74]     0.70 [   0.68-   0.74]    0.951     -0.03 ( 0.01)     0.05
+tpf          39.05 [  38.73-  39.16]    38.73 [  38.69-  39.07]    0.992     -0.15 ( 0.20)    -0.15
+minflt      158.38 [ 158.34- 161.10]     5.75 [   5.67-   5.77]    0.036   -153.43 ( 0.75)    -2.84
+pool.vol    124.21 [ 122.74- 172.91]    66.52 [  66.23- 119.14]    0.536    -59.83 (15.04)    89.14
+pool.inv   3009.53 [2792.42-3383.99]  3912.86 [3841.19-4308.22]    1.300    989.31 (182.65)  -709.13
+pool.rqw    114.27 [ 104.35- 119.76]   155.37 [ 153.98- 162.18]    1.360     45.06 ( 4.29)   -15.86
+
+pairwise (merged - base) / base, adjacent runs:
+  fps     +5.1%    -0.8%    -0.9%   (pairs: sb2/sm2, sm1/sb1, sb3/sm3)
+  proc    -6.8%    -4.5%    +1.6%   (pairs: sb2/sm2, sm1/sb1, sb3/sm3)
+  main    -0.5%    +1.2%    +2.6%   (pairs: sb2/sm2, sm1/sb1, sb3/sm3)
+  pool   -15.7%   -11.5%    -3.2%   (pairs: sb2/sm2, sm1/sb1, sb3/sm3)
+  tpf     -0.8%    +0.9%    -1.2%   (pairs: sb2/sm2, sm1/sb1, sb3/sm3)
