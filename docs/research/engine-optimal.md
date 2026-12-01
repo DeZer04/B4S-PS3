@@ -505,6 +505,34 @@ counts from boot to the end of a 3-min battle window. Data: `docs/research/data/
 - Shadow mode doubles the float work, so in this run the audio thread filled only ~98 of 187.5 blocks/s even
   with idle cores: a diagnostic build, not for fps.
 
+**Shadow v2 (`ab_sh_2`, round 3, REVIEW R22): +0/−0 and opposite signs counted apart, and where the
+extended-range values come from.** Same build shape (x86, 16 vCPU, 6 slots), counters from boot to the end of
+three battle segments (st018); each site is the return address of the shadow tally, named with `dladdr` (static
+helpers resolved afterwards with `nm` of the same binary).
+- **signed_zero (exact −0, approx +0) = 0 for every op.** opposite_sign: fm 96, fma 20,487 of 21.5 G lanes,
+  i.e. x86's *unfused* fma under cancellation (same-sign `ulp_max` fma 1.02e9); the arm64 build fuses and
+  stays ≤ 1 ulp (§10.7). Same-sign `ulp_max` of fa/fm = 2^23: one binade, the clamp of an extended-range
+  value.
+- Per battle segment (30 s, 59.4-59.9 fps, 38.5-39.5 tasks/frame): fa 0.013-0.027 % of lanes extended-range (94-198 k), fm 0.003 %, fma 0.005 %.
+
+| op | extended-range results (boot → end) | where (lifted function) |
+|---|---|---|
+| fa | 7,504,400 (100 %) | MultiStream `spu_3cf4c9b0…_spu_func_000047F4`, 10 sites |
+| fm | 362,067 | I3DL2 reverb plug-in `mstreami3dl2_spu_func_00031558`, 5 sites (361,650); flashATRAC ~80 |
+| fma family | 1,454,944 (100 %) | the out-of-line `spu__sw_fma` / `spu__sw_fnms` copies: 868 k in the I3DL2 TU, 587 k in the MultiStream TU (callers not resolved) |
+
+- **`0x47F4` is a gain ramp over a 32-sample block**: start = slope × (block index, `csflt`) + base, eight
+  `fa` steps of the slope, then `selb` keeps either the new ramp or the stored gains depending on a flag
+  word in LS, and eight `fm` apply the selected gains to the block in place. **96 % of its extended-range
+  `fa` results already had an extended-range operand** (7.20 of 7.50 M): a ramp state beyond FLT_MAX that
+  is stepped again. **None of its `fm` produced an extended-range result** (no `fm` site in the function).
+  So those lanes are discarded by `selb` or multiply silence: a stale or sentinel state, not signal. [E:
+  from the code shape and the counters; no value dump.] Clamping them to FLT_MAX is harmless.
+- The I3DL2 reverb's 0.36 M `fm` results are the only extended values on a signal-shaped op. They do not
+  reach the output: the port's mixer clamps to ±1.0 (`cellAudio.c`), and the clip counter of the audio
+  statistics is 0 in battle in both modes (§10.4). Had one reached it, both modes would give the same
+  full-scale sample.
+
 ### 10.6 The locked `<build-host>` run (`rn_ab1`) [M]
 
 `<build-host>` (i7-10870H, 8C/16T, non-hybrid), under `flock -x`, the shared **pre-merge** base relinked with
@@ -533,8 +561,12 @@ kept builds out but not the laptop's thermal/turbo state; within the run it was 
   st018), fps -0.1 (n.s.). The float share of the audio work depends on the scene/data (st021 with DLC
   here), so the saving is 19-55 %; §11 uses that range.
 - **2 threads: the game stopped flipping** after segment 17 (pool mode at the time; the audio task kept
-  running) and stayed at 0 fps for segments 18-20. Not analysed; on the local PC no 2-vCPU segment ever
-  stalled (4 runs). Recorded as an open risk for starved hosts.
+  running) and stayed at 0 fps for segments 18-20. **REVIEW R21 explained it: the RSX FIFO jump-park
+  wedge**, not the slots. The harness ran with the default `GCM_PARK_GRACE_MS` of 50 ms, and on 2 threads
+  main's run-queue wait was 15-16 ms/frame (the pool's 282), so the gap between the game's "move put" and
+  "patch the park" exceeded 50 ms. One `FIFO resync`, then no flip. Since round 3 every harness exports
+  `GCM_PARK_GRACE_MS=5000` and marks a segment INVALID on a resync or on 0 flips; segments 15-17 are
+  unusable. The rerun on the merged tree is in §10.7.
 
 ## 11. X6 projection and the 35 fps gate (round 2: REVIEW R15, R16, R18)
 
@@ -590,7 +622,10 @@ renderer core: (4000 − 1070) / 105 × 0.95 = 26.5.
 
 **Decision rule (REVIEW R16, adopted).** On the X6, merged build with slots and approximate audio floats,
 **confined to cpu0-6** (3 A78 + 4 A55, one A78 left for the renderer), **median of ≥ 3 sustained 10-min
-runs**, and only counting runs where the **audio keeps real time (≥ 185 of 187.5 blocks/s with data)**:
+runs**, and only counting runs where the **audio keeps real time: ≥ 98 % of 187.5 blocks/s (≥ 183.7)
+averaged over the sustained run, with the longest empty-block run reported** (REVIEW R23: the idle PC itself
+had a 183.8 segment and occasional 6-8-block gaps, so the round-2 "≥ 185" was tighter than the reference),
+and no FIFO resync:
 - **≥ 30 fps → go** (lifter work, then the RSX backend);
 - **24-30 → prototype the lifter work first** (VMX lowering, then flags/locals) and continue only if it
   shows **≥ +15 % on the X6**;
