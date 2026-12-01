@@ -204,3 +204,35 @@ ps3recomp's PPU side; README read 2026-12-01):
    RPCS3's default. Note: the existing `SPU_FLOAT_RZ` FPCR mode breaks this game (memory note 2026-11-30),
    so any approximate mode needs its own correctness run before it counts.
 4. Whole-vector-reversed VR storage + FPCR FZ/DN around VMX blocks for the PPU's VMX code.
+
+## 10. Prototype A/B results (this PC, WSL, interleaved in one run)
+
+Method: `tools/research/eng_abrun.sh` boots once into battle (st018) and then measures alternating 25-s
+segments, switching the scheduler at run time through a control file (ABBA order, 4 s settle before each
+segment). Base binary = the 2026-11-26 local build; variants relink its objects with only the changed
+runtime TUs (`eng_variant.sh`), so the lift is byte-identical in both arms. Numbers per frame; vsync cap
+60 fps. Raw data: `F:\basara_work\eng_runs\<tag>` (not in the repo: run logs).
+
+### 10.1 `research/spu-slots`: N run slots instead of a thread per task (`ab_slots_1`) [M]
+
+| segment | host CPUs | scheduler | fps | process CPU | sys | SPU pool | pool invol. switches | pool run-queue wait | main |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | 16 vCPU | pool | 59.7 | 69.5 | 9.7 | 37.0 | 1203 | 9.8 | 11.70 |
+| 2 | 16 vCPU | 6 slots | 60.0 | 53.7 | 4.0 | 20.5 | 0 | 0.0 | 10.77 |
+| 3 | 16 vCPU | 6 slots | 60.0 | 54.0 | 4.0 | 20.6 | 0 | 0.0 | 10.80 |
+| 4 | 16 vCPU | pool | 59.5 | 66.4 | 8.4 | 33.4 | 684 | 9.1 | 11.27 |
+| 5 | 4 vCPU (0,2,4,6) | pool | 59.9 | 43.9 | 2.6 | 15.2 | 103 | 85.4 | 9.28 |
+| 6 | 4 vCPU | 6 slots | 58.4 | 43.9 | 2.3 | 14.9 | 62 | 25.3 | 9.41 |
+| 7 | 4 vCPU | 6 slots | 60.0 | 44.0 | 2.1 | 11.7 | 40 | 22.4 | 9.50 |
+| 8 | 4 vCPU | pool | 59.7 | 43.7 | 2.3 | 15.1 | 92 | 84.8 | 9.21 |
+
+SPU tasks per frame stayed at 38-39.4 in every segment (the work is the same).
+
+- **With idle cores (16 vCPU): -21 % process CPU (68.0 → 53.9 ms/frame, medians of the ABBA pairs),
+  -41 % SPU pool CPU, -55 % sys, involuntary switches 700-1200 → 0, main thread -6 %.** The difference
+  between the pool on 16 and on 4 vCPUs (35 vs 15 ms/frame for the same tasks) is CPU that grows into idle
+  cores: yield-spinning, not work.
+- **Core-starved (4 vCPU): no CPU change (43.9 vs 43.9), fps unchanged within noise (59.8 vs 59.2), the
+  tasks' run-queue wait falls from 85 to 22-25 ms/frame** (they wait in the slot queue instead).
+- So the slots remove the spin and the scheduler churn; they do not make the SPU work itself cheaper
+  (~15 ms/frame of real job work on this PC).
