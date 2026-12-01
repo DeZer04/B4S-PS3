@@ -31,8 +31,13 @@ open question; see `docs/research/engine-optimal.md` for the engine research and
   NaN/Inf-free; `-DSPU_XFLOAT_SHADOW` counts exact vs approximate; §10.2-10.5.
 - `research/audio-stats`: per-second PCM statistics of the game's audio (`PS3_AUDIO_STATS=<file>`: blocks/s
   with data, non-finite, clipping, RMS, peak), §10.4.
+- `research/thread-names`: host threads named on Linux/Android (`ppu main`, `spupool`, `spuslotN`, `raw spu`,
+  `rsx frame`), so per-thread CPU can be attributed by name.
+- `research/x6-build`: the merged tree plus all of the above, the source of the X6 test binary
+  (`port/` option `PORT_SPU_XFLOAT_SWITCH_TUS` = a regex of the SPU sources that get the float switch).
 - `tools/research/apply_spu_slots.py` and `apply_spu_xfloat.py` put the first two onto any ps3recomp tree;
-  `tools/x6_abrun.sh` is the X6 in-run A/B (written, not yet run).
+  `tools/x6_abrun.sh` is the X6 in-run A/B (written and dry-run tested, not yet run on the phone; the
+  session plan is §12 of `engine-optimal.md`).
 
 ## Layout
 
