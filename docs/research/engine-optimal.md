@@ -102,3 +102,67 @@ dominate user time; `vmx_vmaddfp` is the top PPU symbol (it is an out-of-line ca
 | guest memory access, byteswap | inside lifted code | not separable from the profiles; see section 2 |
 | indirect-call dispatch | `ps3_indirect_call_impl` | 1.1 % of main on PC [M] |
 | fiber switches | nativeFiber thread | small on PC (no fiber symbol in the top 40) [M] |
+
+### 1.4 This PC, fresh baseline (2026-12-01, old 2026-11-26 build, st018, full 16 vCPUs) [M]
+
+`tools/research/eng_battle.sh base_all_1 ~/eng/bin/base -` (window 60.7 s by `/proc/uptime`):
+59.3 fps (vsync cap), **64.5 ms CPU/frame (56.4 user + 8.1 sys)**, 39.2 tasks/frame.
+
+| Category | n | user | sys | total | vol cs/frame | **invol cs/frame** | run-queue wait ms/frame |
+|---|---|---|---|---|---|---|---|
+| SPURS pool | 40 | 28.6 | 4.8 | 33.4 | 155 | **890** | 9.9 |
+| main PPU | 1 | 9.5 | 1.5 | 11.0 | 37 | 1.0 | 0.04 |
+| unnamed host thread (MultiStream raw SPU, by elimination) | 1 | 10.8 | 0.1 | 10.9 | 4 | 0.2 | 0.04 |
+| ppu24 nativeFiber Thread | 1 | 5.6 | 0.5 | 6.1 | 57 | 0.0 | 0.08 |
+
+Two facts the older data did not show:
+- **890 involuntary context switches per frame in the pool** (22 per thread per frame) with 16 vCPUs for
+  ~4 busy threads. On Linux a `sched_yield` that switches counts as involuntary, so this is the yield-spin
+  paths (`Sleep(0)`/`SwitchToThread` → `sched_yield`: `ts_lock`, the DMA repeat-poll back-off in
+  `spu_dma.h`, `WrOutMbox`), not preemption by load.
+- The MultiStream thread sleeps only ~4 times per frame and runs ~11 ms/frame of user time at the cap,
+  i.e. ~65 % of a core: it polls rather than blocks (consistent with REVIEW R3.2).
+
+## 2. Lifted code quality (static analysis, NDK clang 19, `-mcpu=cortex-a78`) [M: instruction counts]
+
+Method: a hot function with its chunk's preamble, compiled alone to arm64 assembly
+(`F:\basara_work\eng_scratch\asm`, not in the repo: it is lifted game code).
+
+**Guest state lives in `ppu_context` memory.** Every GPR/FPR/VR/CR/XER/LR access is a load or store on
+`ctx`. Each guest memory access has an inline fast path plus a call to a slow path (`vm_read32` etc.),
+and each call makes `ctx` escape, so the compiler must keep guest registers in memory around it.
+- `func_00EC0FD4` (a main-thread integer function, ~400 PPC instructions): 5,686 arm64 instructions
+  at -O1, 212 `bl` (almost all memory slow paths), 1,352 loads, 505 stores of which 444 go to `ctx`.
+  -O2 gives 5,345: **-O2 cannot fix this**, the state is in memory by construction.
+- Per call, `PPU_MM_SNAP` loads ~10 globals through the GOT (`ppu_vm_size`, `vm_base`, `vm_inline_ok`,
+  `ppu_hle_inject_base`, `g_barrier_sync_watch`, ...) and spills callee-saved guest registers
+  (`_cs_21.._cs_31` copies): ~40 instructions of entry overhead for every lifted function.
+- Every guest store tests `g_barrier_sync_watch | g_null_sweep_hi` (two loads) and the SPU reservation
+  bitmap (`g_spu_coh_bits`, a load and a bit test) besides the span check and the byte swap.
+
+**Flags are computed eagerly.** `addc`/`addic` (the game's compiler uses them for plain address
+arithmetic) update `XER.CA` in memory every time; every `cmp`/`cmpw` writes a 4-bit `CR` field in memory
+and also reads `XER.SO`. `func_00EC0FD4` has 124 `ctx->xer =` and 48 `ctx->cr =` updates in ~400
+instructions; almost none are read (CA is volatile across calls in the PPC64 ABI; the branch that follows
+a compare reads one bit).
+
+**VMX is lowered one op at a time, through big-endian lanes.** In the VMX thread's hottest function
+`func_00ABCFB0` (1,048 instructions at -O1), one `vmaddfp` is ~35 NEON instructions instead of one
+`fmla`: `rev32` of each input (VRs are stored in guest byte order), a sign-preserving denormal flush of
+each input and of the result (the PPU's NJ mode), a NaN-to-default (`0x7FC00000`) fix-up, `rev32` back and
+a store. Unaligned vector loads (`lvlx`/`lvrx`-style) are 16-iteration byte loops with a branch per byte
+(~100 dynamic instructions each). Two facts make most of this avoidable on arm64:
+- `FPCR.FZ=1` flushes denormal inputs and results to sign-preserving zero, which is what NJ mode does,
+  and `FPCR.DN=1` makes every NaN result `0x7FC00000`, which is what the current code forces. With both
+  set around VMX float ops, `vmaddfp` is one `fmla`. Caveat: FPCR applies to scalar FP too, so it has
+  to be set only around VMX blocks (or the scalar FPU's denormal/NaN behaviour must be shown not to
+  matter); `MSR FPCR` costs some cycles, so per block, not per op.
+- Keeping VRs in host lane order in `ctx` removes the `rev32` pairs; the byte reversal moves into
+  `lvx`/`stvx` (one `rev64`+`ext` or a `tbl`), and `vperm`/`lvsl`/`vsldoi` need an index transform.
+  This is how XenonRecomp (PPC64/VMX128 static recompiler, Xbox 360) represents vectors (facts in §6).
+
+**Atomics in the X6 binary** (REVIEW R11): *(pending: `llvm-objdump` count over the 338 MB `.text`)*.
+
+Cost/benefit of the codegen options is in the candidate table (§9). In short: the per-op VMX lowering and
+the eager flags are cheap lifter changes with a large local effect; registers in locals is the big one but
+needs a spill/reload discipline around every call and slow path (XenonRecomp does it as opt-in flags).
